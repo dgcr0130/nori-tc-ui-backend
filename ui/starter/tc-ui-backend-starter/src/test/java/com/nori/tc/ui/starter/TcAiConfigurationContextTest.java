@@ -34,6 +34,7 @@ class TcAiConfigurationContextTest {
         runner.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(TcAiReadService.class));
         runner.withPropertyValues("nori.ai.integration.enabled=true").withInitializer(context -> {
             context.getBeanFactory().registerSingleton("testEqpManagement", Mockito.mock(EqpManagementService.class));
+            context.getBeanFactory().registerSingleton("testModelFlows", Mockito.mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
             // 실제 읽기 adapter와 resolver의 저장소 경계만 대역으로 공급합니다.
             Arrays.stream(imports).filter(type -> type.getSimpleName().equals("TcAiDbReadAdapter")
                             || type.getSimpleName().equals("TcAiIdentityResolver")
@@ -48,10 +49,10 @@ class TcAiConfigurationContextTest {
             assertThat(context).hasNotFailed().hasSingleBean(TcAiReadService.class).hasSingleBean(TcAiReadPort.class);
             assertThat(context).hasSingleBean(TcAiReadPort.RedisReads.class);
             assertThat(context.getBeansOfType(resolver)).hasSize(1);
-            assertThat(context.getBeansOfType(registration)).hasSize(6);
+            assertThat(context.getBeansOfType(registration)).hasSize(9);
             assertThat(context.getBeansOfType(registration).values()).extracting(AiToolRegistration::toolId)
                     .containsExactlyInAnyOrder("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState", "tc.eqp.readRegistration",
-                            "tc.model.read", "tc.dlq.list", "tc.commLogs.search");
+                            "tc.model.read", "tc.dlq.list", "tc.commLogs.search", "tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
         });
     }
 }

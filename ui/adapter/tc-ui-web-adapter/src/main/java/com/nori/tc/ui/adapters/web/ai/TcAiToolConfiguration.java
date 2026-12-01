@@ -6,6 +6,12 @@ import com.nori.ai.integration.api.AiToolRegistration;
 import com.nori.ai.integration.api.AiToolResult;
 import com.nori.tc.ui.core.ai.TcAiReadService;
 import com.nori.tc.ui.core.service.EqpManagementService;
+import com.nori.tc.ui.core.port.db.EqpQueryPort;
+import com.nori.tc.ui.core.port.db.PermissionPort;
+import com.nori.tc.ui.core.port.db.UserPort;
+import com.nori.tc.ui.core.service.ModelFlowQueryService;
+import com.nori.tc.ui.adapters.web.simulator.LiveMapSimulatorRunFacade;
+import org.springframework.beans.factory.ObjectProvider;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -38,6 +44,24 @@ public class TcAiToolConfiguration {
     @Bean
     public AiToolRegistration tcAiModelRead() {
         return AiToolRegistration.of("tc.model.read", this::models);
+    }
+
+    @Bean
+    public AiToolRegistration tcAiOwnPermissions(final UserPort users, final PermissionPort permissions,
+            final ObjectProvider<com.nori.tc.ui.core.port.db.UiApiPermissionPort> catalog) {
+        return AiToolRegistration.of("tc.auth.myPermissions", call -> TcAiContextTools.permissions(call, users, permissions, catalog.getIfAvailable()));
+    }
+
+    @Bean
+    public AiToolRegistration tcAiModelFlows(final EqpQueryPort equipment, final ModelFlowQueryService flows,
+            final UserPort users, final PermissionPort permissions) {
+        return AiToolRegistration.of("tc.model.flows", call -> TcAiContextTools.flows(call, equipment, flows, users, permissions));
+    }
+
+    @Bean
+    public AiToolRegistration tcAiDemoScenarios(final ObjectProvider<LiveMapSimulatorRunFacade> simulator,
+            final UserPort users, final PermissionPort permissions) {
+        return AiToolRegistration.of("tc.demo.scenarios", call -> TcAiContextTools.demo(call, simulator.getIfAvailable(), users, permissions));
     }
 
     @Bean

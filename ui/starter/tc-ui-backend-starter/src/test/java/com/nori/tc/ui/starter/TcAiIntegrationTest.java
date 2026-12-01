@@ -69,7 +69,7 @@ class TcAiIntegrationTest {
     private static final Instant FROM = Instant.parse("2026-11-23T00:00:00Z");
     private static final String JOB = "12d55b20-b2e1-42d0-8e6f-fd151206f433";
     private static final Set<String> ALL = Set.of("EQP_READ", "MODEL_READ", "DLQ_READ", "COMM_LOG_READ",
-            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "AI_REVIEW");
+            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ");
     private static final List<Path> TEMP_DIRECTORIES = new CopyOnWriteArrayList<>();
     @TempDir Path directory;
     private final TcAiReadPort db = mock(TcAiReadPort.class);
@@ -133,6 +133,8 @@ class TcAiIntegrationTest {
             factory.registerSingleton("testDbReads", db);
             factory.registerSingleton("testRedisReads", redis);
             factory.registerSingleton("testEqpManagement", management);
+            factory.registerSingleton("testEqpQueries", mock(EqpQueryPort.class));
+            factory.registerSingleton("testModelFlows", mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
             factory.registerSingleton("testSessions", sessions);
             factory.registerSingleton("testUsers", users);
             factory.registerSingleton("testPermissions", permissions);
@@ -194,7 +196,7 @@ class TcAiIntegrationTest {
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
         assertEquals(properties.tools().stream().map(AiIntegrationProperties.Tool::id).sorted().toList(), registered);
-        assertEquals(6, registered.size());
+        assertEquals(9, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
         assertEquals(5, results.size());
@@ -211,6 +213,23 @@ class TcAiIntegrationTest {
         verify(redis).readDlq(eq(Source.GATEWAY), any());
         verify(redis).readCommLogs(eq(Source.BUSINESS), eq("EQP"), eq(FROM), eq(FROM.plusSeconds(10)), any());
         verify(cachedAuth, never()).execute(anyString());
+    }
+
+    @Test
+    void signedOwnQueryReadsFullCurrentPermissionsBeyondAiSubsetAndRejectsUserArguments() throws Exception {
+        var full = new java.util.HashSet<>(ALL); full.add("MODEL_WRITE"); currentPermissions.set(Set.copyOf(full));
+        assertEquals(202,question().statusCode()); assertNull(gatewayFailure.get());
+        var claims=assertions.getLast();assertFalse(permissionSet(claims).contains("MODEL_WRITE"));
+        var response=internal(claims,"tc.auth.myPermissions",Map.of());
+        assertEquals(200,response.statusCode());var result=JSON.readTree(response.body());
+        assertEquals("PARTIAL",result.path("status").asString());
+        assertEquals("7",result.at("/data/items/0/values/subject").asString());
+        assertTrue(JSON.writeValueAsString(result.at("/data/items/0/values/permissionCodes")).contains("MODEL_WRITE"));
+        currentPermissions.set(Set.of());
+        var revoked=JSON.readTree(internal(claims,"tc.auth.myPermissions",Map.of()).body());
+        assertEquals(0,revoked.at("/data/items/0/values/permissionCodes").size());
+        var foreign=JSON.readTree(internal(claims,"tc.auth.myPermissions",Map.of("subject","8")).body());
+        assertEquals("FAILED",foreign.path("status").asString());
     }
 
     @Test

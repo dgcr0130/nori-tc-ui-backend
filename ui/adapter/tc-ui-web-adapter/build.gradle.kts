@@ -38,6 +38,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    inputs.property("stage5.evidence", providers.environmentVariable("TC_AI_STAGE5_EVIDENCE").orElse(""))
     // W2-3: OpenApiDocsGenerationTest 가 /v3/api-docs 응답을 추적 경로(레포 루트 docs/api-reference)로 덤프한다.
     // rootDir = nori-tc-ui-backend 레포 루트(모듈 작업 디렉터리 의존 제거). 크로스-레포 쓰기 금지(소유 레포 내).
     systemProperty(

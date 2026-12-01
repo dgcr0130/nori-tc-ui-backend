@@ -351,12 +351,14 @@ class TcAiToolConfigurationTest {
                 .withBean(SessionPort.class, () -> mock(SessionPort.class))
                 .withBean(UserPort.class, () -> mock(UserPort.class))
                 .withBean(PermissionPort.class, () -> mock(PermissionPort.class))
+                .withBean(com.nori.tc.ui.core.port.db.EqpQueryPort.class, () -> mock(com.nori.tc.ui.core.port.db.EqpQueryPort.class))
+                .withBean(com.nori.tc.ui.core.service.ModelFlowQueryService.class, () -> mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class))
                 .withBean(UiAuthProperties.class, () -> new UiAuthProperties(8, 300, 30, 100, null, null, null, null, null, null, null, List.of()))
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(AiRequestIdentityResolver.class);
                     assertThat(context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId))
                             .containsExactlyInAnyOrder("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState", "tc.eqp.readRegistration",
-                                    "tc.model.read", "tc.dlq.list", "tc.commLogs.search");
+                                    "tc.model.read", "tc.dlq.list", "tc.commLogs.search", "tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
                 });
     }
 
@@ -559,6 +561,10 @@ class TcAiToolConfigurationTest {
     private AiToolResult registration(Map<String, Object> arguments) {
         var result = new AtomicReference<AiToolResult>();
         new ApplicationContextRunner().withUserConfiguration(TcAiToolConfiguration.class)
+                .withBean(UserPort.class, () -> mock(UserPort.class))
+                .withBean(PermissionPort.class, () -> mock(PermissionPort.class))
+                .withBean(com.nori.tc.ui.core.port.db.EqpQueryPort.class, () -> mock(com.nori.tc.ui.core.port.db.EqpQueryPort.class))
+                .withBean(com.nori.tc.ui.core.service.ModelFlowQueryService.class, () -> mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class))
                 .withPropertyValues("nori.ai.integration.enabled=true")
                 .withBean(TcAiReadService.class, () -> new TcAiReadService(port, mock(TcAiReadPort.RedisReads.class)))
                 .withBean(EqpManagementService.class, () -> management)
