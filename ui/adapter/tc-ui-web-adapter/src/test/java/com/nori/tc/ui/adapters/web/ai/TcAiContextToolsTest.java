@@ -67,11 +67,14 @@ class TcAiContextToolsTest {
         assertEquals(List.of("MODEL_READ"), b.items().getFirst().values().get("permissionCodes"));
         assertEquals("7", a.items().getFirst().values().get("subject"));
         assertEquals(AT.toString(), a.items().getFirst().values().get("observedAt"));
+        // 모든 코드의 API 정의가 있으면 완전한 결과이고, 정의가 없는 코드만 누락으로 남습니다.
+        assertEquals(AiToolResult.Status.SUCCESS, a.status()); assertEquals(List.of(), a.missingFields());
+        assertEquals(AiToolResult.Status.PARTIAL, b.status()); assertEquals(List.of("permissionDefinition:MODEL_READ"), b.missingFields());
         when(permissions.findPermissionCodesByUserPk(7)).thenReturn(Set.of());
         var empty = own("7", Map.of());
         assertEquals(List.of(), empty.items().getFirst().values().get("permissionCodes"));
-        assertEquals(AiToolResult.Status.PARTIAL, empty.status());
-        assertTrue(empty.missingFields().contains("sessionValidityAtObservation"));
+        assertEquals(AiToolResult.Status.SUCCESS, empty.status());
+        assertFalse(empty.missingFields().contains("sessionValidityAtObservation"));
         assertTrue(empty.items().getFirst().text().contains("원래 세션 유효성 재확인 불가"));
         preserve("own-permissions", a);
         preserve("empty-permissions", empty);
@@ -149,8 +152,10 @@ class TcAiContextToolsTest {
         var result = TcAiContextTools.demo(call("tc.demo.scenarios","7",Map.of("eqp","ETC_001")),simulator,users,permissions);
         var values = result.items().getFirst().values(); assertEquals("run-1", values.get("runId"));
         assertEquals("EQUIPMENT_ONLY", values.get("mode")); assertNull(values.get("scenarioVersion"));
-        assertTrue(result.missingFields().contains("scenarioStepsAtRun"));
-        assertEquals(AiToolResult.Status.PARTIAL,result.status());
+        // 실행 당시 버전·단계는 항상 비므로 누락이 아니라 observation 값으로 전합니다.
+        assertTrue(result.missingFields().isEmpty());
+        assertTrue(result.items().getFirst().text().contains("실행 당시 버전의 동일성은 확인 불가"));
+        assertEquals(AiToolResult.Status.SUCCESS,result.status());
         preserve("demo-run", result);
     }
 

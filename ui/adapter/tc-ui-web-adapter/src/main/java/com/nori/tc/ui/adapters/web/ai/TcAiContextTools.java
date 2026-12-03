@@ -35,7 +35,8 @@ final class TcAiContextTools {
         values.put("sessionVerification", "요청 인입에서 세션 인증; 내부 조회에서는 원래 세션 유효성 재확인 불가");
         values.put("observedAt", call.observedAt().toString());
         var items=new ArrayList<AiToolItem>();items.add(item("actor:"+call.subject(),"본인 실효 권한",values));
-        var missing=new ArrayList<>(List.of("sessionValidityAtObservation"));
+        // 내부 조회의 세션 재확인 불가는 위 sessionVerification 값으로 전합니다. 질문과 무관하게 항상 비는 값이라 누락으로 세지 않습니다.
+        var missing=new ArrayList<String>();
         var definitions=catalog==null?List.<com.nori.tc.ui.domain.useradmin.UiPermission>of():catalog.findAllActiveApiPermissions();
         for(String code:new TreeSet<>(current)) {
             var matched=definitions.stream().filter(row->row.isActive()&&code.equals(row.permCode())).toList();
@@ -48,7 +49,7 @@ final class TcAiContextTools {
                                 "description",definition.description(),"permissionMeaningScope","등록된 API 권한 정의; 실제 자원·상태·추가 조건의 충족을 보장하지 않음")));
             }
         }
-        return result(AiToolResult.Status.PARTIAL,items,missing);
+        return result(missing.isEmpty()?AiToolResult.Status.SUCCESS:AiToolResult.Status.PARTIAL,items,missing);
     }
 
     static AiToolResult flows(AiToolCall call, EqpQueryPort equipment, ModelFlowQueryService flows,
@@ -120,15 +121,14 @@ final class TcAiContextTools {
                 items.add(item(eqp + ":demo-run:" + run.runId(), "설비 데모 실행 시나리오", values));
             }
         }
-        missing.add("scenarioVersionAtRun");
-        missing.add("scenarioStepsAtRun");
+        // 실행 당시 시나리오 버전·단계는 RunResponse에 없어 항상 비며, 각 실행 항목의 observation 값으로 전합니다. 누락으로 세지 않습니다.
         if (items.isEmpty()) {
             items.add(item(eqp + ":demo-association", "설비 데모 연결 조회", fields("eqpId", eqp,
                     "association", "조회한 실행 목록에 대상 설비 연결 기록 없음; 카탈로그 존재는 연결·실행 증거가 아님",
                     "catalogCount", catalog.size())));
             missing.add("equipmentScenarioAssociation");
         }
-        return result(AiToolResult.Status.PARTIAL, items, missing.stream().distinct().toList());
+        return result(missing.isEmpty() ? AiToolResult.Status.SUCCESS : AiToolResult.Status.PARTIAL, items, missing.stream().distinct().toList());
     }
 
     private static Set<String> current(AiToolCall call, UserPort users, PermissionPort permissions) {
