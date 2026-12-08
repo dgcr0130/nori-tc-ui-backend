@@ -7,6 +7,7 @@ import com.nori.tc.ui.adapters.web.simulator.LiveMapSimulatorRunFacade;
 import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.UserPort;
+import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
 import com.nori.tc.ui.core.port.db.UiApiPermissionPort;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
@@ -53,45 +54,33 @@ final class TcAiContextTools {
     }
 
     static AiToolResult flows(AiToolCall call, EqpQueryPort equipment, ModelFlowQueryService flows,
-            UserPort users, PermissionPort permissions) {
+            TcAiApprovalPort approvals) {
         String eqp = equipment(call);
         if (eqp == null) return invalid();
-        var current = current(call, users, permissions);
-        if (current == null || !current.containsAll(Set.of("EQP_READ", "MODEL_READ"))) return denied();
-        var selected = equipment.findByEqpId(eqp);
-        if (selected.isEmpty()) return result(AiToolResult.Status.EMPTY, List.of(), List.of());
-        long version = selected.get().modelVersionKey();
-        if (version <= 0) return result(AiToolResult.Status.PARTIAL, List.of(), List.of("modelVersionKey"));
-        var summaries = flows.findFlowSummaries(version);
-        var items = new ArrayList<AiToolItem>();
-        var missing = new ArrayList<String>();
-        for (var summary : summaries) {
-            if (items.size() >= MAX_ITEMS) { missing.add("flows.itemLimit"); break; }
-            var flow = flows.findFlowDetail(version, summary.flowId());
-            // 요약과 상세의 불일치를 다른 버전의 정보로 채우지 않습니다.
-            if (flow.flowId() != summary.flowId()) throw new IllegalStateException("Flow 식별자가 일치하지 않습니다.");
-            var values = new LinkedHashMap<String, Object>();
-            values.put("eqpId", eqp);
-            values.put("modelVersionKey", version);
-            values.put("flowId", flow.flowId());
-            values.put("identity", fields("workflowName", flow.workflowName(), "messageName", flow.messageName()));
-            values.put("trigger", fields("eventId", flow.eventId(), "transactionId", flow.transactionId(), "workflowFilter", flow.workflowFilter()));
-            values.put("action", fields("actionName", flow.actionName(), "actionDataIndex", flow.actionDataIndex()));
-            values.put("collect", flow.dcopItems().stream().map(row -> fields("dcopItemKey", row.dcopItemKey(),
-                    "modelVersionKey", row.modelVersionKey(), "dcopItemName", row.dcopItemName(), "eventId", row.eventId(),
-                    "variableId", row.variableId(), "collectionRule", row.collectionRule() == null ? null : row.collectionRule().name(),
-                    "calculationRule", row.calculationRule(), "orderRule", row.orderRule())).toList());
-            if (flow.dcopItems().stream().anyMatch(row -> row.modelVersionKey() != version)) {
-                throw new IllegalStateException("Flow 수집 항목의 모델 버전이 일치하지 않습니다.");
+        return approvals.readFlows(call.subject(), call.permissionCodes(), eqp, call.deadline(), access -> {
+            long version = access.modelVersionKey();
+            if (equipment.findByEqpId(eqp).map(row -> row.modelVersionKey() != version).orElse(true)) return denied();
+            var items = new ArrayList<AiToolItem>();
+            var missing = new ArrayList<String>();
+            for (long id : access.fieldsByFlow().keySet().stream().sorted().toList()) {
+                if (items.size() >= MAX_ITEMS) {
+                    missing.add("flows.itemLimit");
+                    break;
+                }
+                var flow = flows.findFlowDetail(version, id);
+                if (flow.flowId() != id) throw new IllegalStateException("Flow 식별자가 일치하지 않습니다.");
+                var permitted = access.fieldsByFlow().get(id);
+                var identity = new LinkedHashMap<String, Object>();
+                if (permitted.contains(TcAiApprovalPort.WORKFLOW_FIELD)) identity.put("workflowName", flow.workflowName());
+                if (permitted.contains(TcAiApprovalPort.MESSAGE_FIELD)) identity.put("messageName", flow.messageName());
+                if (!identity.isEmpty()) {
+                    items.add(item(TcAiApprovalPort.flowRow(eqp, version, id), "모델 Message Flow", fields("identity", identity)));
+                }
             }
-            values.put("observation", "등록 Flow 정의이며 실제 실행·배포 순서 관측은 아님");
-            items.add(item(eqp + ":model:" + version + ":flow:" + flow.flowId(), "모델 Message Flow", values));
-        }
-        // 조회 사이 모델 연결 변경을 조용히 같은 시점의 스냅샷으로 만들지 않습니다.
-        if (equipment.findByEqpId(eqp).map(row -> row.modelVersionKey() != version).orElse(true)) {
-            return result(AiToolResult.Status.CONFLICT, List.of(), List.of("equipmentModelAssociationChanged"));
-        }
-        return result(!missing.isEmpty() ? AiToolResult.Status.PARTIAL : items.isEmpty() ? AiToolResult.Status.EMPTY : AiToolResult.Status.SUCCESS, items, missing);
+            var state = !missing.isEmpty() ? AiToolResult.Status.PARTIAL
+                    : items.isEmpty() ? AiToolResult.Status.EMPTY : AiToolResult.Status.SUCCESS;
+            return result(state, items, missing);
+        }, denied());
     }
 
     static AiToolResult demo(AiToolCall call, LiveMapSimulatorRunFacade simulator,

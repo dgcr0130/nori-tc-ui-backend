@@ -54,7 +54,7 @@ class TcAiConnectionToolTest {
     @Test void sourceFailureAndTimeoutUseExistingDispatcherContract() {
         var now = Instant.now();
         when(port.readConnection("ETC_001")).thenThrow(new IllegalStateException("시험 장애"));
-        try (var dispatcher = new AiToolDispatcher(Clock.fixed(now, ZoneOffset.UTC))) {
+        try (var dispatcher = new AiToolDispatcher(Clock.fixed(now, ZoneOffset.UTC), 8, 0, java.time.Duration.ofSeconds(60))) {
             var failure = assertThrows(AiIdentityService.Failure.class, () -> dispatcher.execute(tool.handler(),
                     now.plusSeconds(10), ignored -> call(Map.of("eqp", "ETC_001"), now.plusSeconds(10))));
             assertEquals("SOURCE_UNAVAILABLE", failure.code());

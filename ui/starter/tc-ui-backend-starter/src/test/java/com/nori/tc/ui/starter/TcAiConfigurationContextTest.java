@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** 네 소유 모듈의 명시적 import에서 AI 그래프를 모아 활성·비활성 등록을 확인합니다. */
 class TcAiConfigurationContextTest {
     private static final List<String> AI_TYPES = List.of("TcAiDbReadAdapter", "TcAiReadService",
-            "TcAiIdentityResolver", "TcAiToolConfiguration", "TcAiRedisReadAdapter");
+            "TcAiIdentityResolver", "TcAiToolConfiguration", "TcAiRedisReadAdapter", "TcAiAccessDecisionProvider", "TcAiApprovalStore");
 
     @Test
     void moduleImportsAssembleTheFiveToolGraph() throws ClassNotFoundException {
@@ -38,7 +38,8 @@ class TcAiConfigurationContextTest {
             // 실제 읽기 adapter와 resolver의 저장소 경계만 대역으로 공급합니다.
             Arrays.stream(imports).filter(type -> type.getSimpleName().equals("TcAiDbReadAdapter")
                             || type.getSimpleName().equals("TcAiIdentityResolver")
-                            || type.getSimpleName().equals("TcAiRedisReadAdapter"))
+                            || type.getSimpleName().equals("TcAiRedisReadAdapter")
+                            || type.getSimpleName().equals("TcAiApprovalStore"))
                     .flatMap(type -> Arrays.stream(type.getConstructors()[0].getParameterTypes()))
                     .filter(type -> !type.getSimpleName().equals("RedisTemplate"))
                     .distinct().forEach(type -> context.getBeanFactory().registerSingleton(type.getName(), Mockito.mock(type)));

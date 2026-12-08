@@ -1,6 +1,7 @@
 package com.nori.tc.ui.adapters.web.config;
 
 import com.nori.tc.ui.adapters.web.ai.TcAiIdentityResolver;
+import com.nori.tc.ui.adapters.web.ai.TcAiAccessDecisionProvider;
 import com.nori.tc.ui.adapters.web.ai.TcAiToolConfiguration;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminAssembler;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminFacade;
@@ -48,6 +49,7 @@ import org.springframework.context.annotation.Import;
 @Configuration(proxyBeanMethods = false)
 @Import({
         TcAiIdentityResolver.class,
+        TcAiAccessDecisionProvider.class,
         TcAiToolConfiguration.class,
         UiSimulatorConfiguration.class,
         UiSecurityPolicyConfiguration.class,

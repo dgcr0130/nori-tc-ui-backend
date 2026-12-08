@@ -9,6 +9,7 @@ import com.nori.tc.ui.core.service.EqpManagementService;
 import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.UserPort;
+import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.adapters.web.simulator.LiveMapSimulatorRunFacade;
 import org.springframework.beans.factory.ObjectProvider;
@@ -54,8 +55,8 @@ public class TcAiToolConfiguration {
 
     @Bean
     public AiToolRegistration tcAiModelFlows(final EqpQueryPort equipment, final ModelFlowQueryService flows,
-            final UserPort users, final PermissionPort permissions) {
-        return AiToolRegistration.of("tc.model.flows", call -> TcAiContextTools.flows(call, equipment, flows, users, permissions));
+            final TcAiApprovalPort approvals) {
+        return AiToolRegistration.of(TcAiApprovalPort.FLOW_TOOL, call -> TcAiContextTools.flows(call, equipment, flows, approvals));
     }
 
     @Bean

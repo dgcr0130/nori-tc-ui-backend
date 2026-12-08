@@ -23,6 +23,7 @@ class TcAiContextToolsTest {
     private final PermissionPort permissions = mock(PermissionPort.class);
     private final UiApiPermissionPort catalog=mock(UiApiPermissionPort.class);
     private final EqpQueryPort equipment = mock(EqpQueryPort.class);
+    private final TcAiApprovalPort approvals = mock(TcAiApprovalPort.class);
     private final ModelFlowQueryPort flowPort = mock(ModelFlowQueryPort.class);
     private final ModelFlowQueryService flows = new ModelFlowQueryService(flowPort);
     private final LiveMapSimulatorRunFacade simulator = mock(LiveMapSimulatorRunFacade.class);
@@ -51,7 +52,7 @@ class TcAiContextToolsTest {
         return TcAiContextTools.permissions(call("tc.auth.myPermissions", actor, args), users, permissions, catalog);
     }
     private AiToolResult flow() {
-        return TcAiContextTools.flows(call("tc.model.flows", "7", Map.of("eqp", "ETC_001")), equipment, flows, users, permissions);
+        return TcAiContextTools.flows(call("tc.model.flows", "7", Map.of("eqp", "ETC_001")), equipment, flows, approvals);
     }
     private void linked(long version) {
         var eqp = mock(UiEqp.class); when(eqp.modelVersionKey()).thenReturn(version);
@@ -101,36 +102,47 @@ class TcAiContextToolsTest {
         assertThrows(IllegalStateException.class, () -> own("7", Map.of()));
     }
 
-    @Test void actualFlowServiceIsBoundToEquipmentVersionAndKeepsFourSections() {
-        active(7, Set.of("EQP_READ", "MODEL_READ")); linked(19);
-        when(flowPort.findFlowSummaries(19)).thenReturn(List.of(new UiMessageFlowSummary(31,"WF","S6F11","Collect")));
-        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(Optional.of(new UiMessageFlow(31,"WF","S6F11","E1",null,"{}","Collect","{}",List.of(),List.of())));
+    @Test void actualFlowServiceOnlyReadsAndProjectsApprovedRowsAndFields() {
+        linked(19);
+        permit(Map.of(31L, Set.of(TcAiApprovalPort.MESSAGE_FIELD), 33L, TcAiApprovalPort.FLOW_FIELDS));
+        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(Optional.of(new UiMessageFlow(31,"hidden","S6F11","E1",null,"{}","Collect","{}",List.of(),List.of())));
+        when(flowPort.findFlowByMessageFlowKey(19,33)).thenReturn(Optional.of(new UiMessageFlow(33,"WF2","MSG2","E2",null,"{}","Collect","{}",List.of(),List.of())));
         var result = flow();
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
         var item = result.items().getFirst();
         assertEquals("ETC_001:model:19:flow:31", item.ref());
-        assertEquals(19L, item.values().get("modelVersionKey"));
-        assertTrue(item.values().keySet().containsAll(Set.of("identity","trigger","action","collect")));
-        assertTrue(item.text().contains("실제 실행·배포 순서 관측은 아님"));
-        verify(flowPort).findFlowByMessageFlowKey(19,31);
-        verify(flowPort, never()).findFlowSummaries(20);
+        assertEquals(Map.of("identity", Map.of("messageName", "S6F11")), item.values());
+        assertEquals(Map.of("identity", Map.of("workflowName", "WF2", "messageName", "MSG2")), result.items().getLast().values());
+        verify(flowPort, never()).findFlowByMessageFlowKey(19,32);
+        verify(flowPort, never()).findFlowSummaries(19);
         preserve("model-flow", result);
     }
 
-    @Test void revokedReadPermissionPreventsProviderAndClientCannotChooseModelVersion() {
-        active(7, Set.of("EQP_READ")); assertEquals(AiToolResult.Status.DENIED, flow().status());
-        var result = TcAiContextTools.flows(call("tc.model.flows", "7", Map.of("eqp","ETC_001","modelVersionKey",20)), equipment, flows, users, permissions);
-        assertEquals(AiToolResult.Status.FAILED, result.status()); verifyNoInteractions(equipment, flowPort);
+    @Test void resourceDenialPreventsDetailAndClientCannotChooseModelVersion() {
+        when(approvals.readFlows(eq("7"), eq(TcAiApprovalPort.FLOW_PERMISSIONS), eq("ETC_001"), any(), any(), any(AiToolResult.class)))
+                .thenAnswer(invocation -> invocation.getArgument(5));
+        assertEquals(AiToolResult.Status.DENIED, flow().status());
+        var result = TcAiContextTools.flows(call("tc.model.flows", "7", Map.of("eqp","ETC_001","modelVersionKey",20)),
+                equipment, flows, approvals);
+        assertEquals(AiToolResult.Status.FAILED, result.status());
+        verifyNoInteractions(equipment, flowPort);
     }
 
-    @Test void emptyAndChangedAssociationAreNotAnotherModelsFlow() {
-        active(7, Set.of("EQP_READ","MODEL_READ")); linked(19);
-        when(flowPort.findFlowSummaries(19)).thenReturn(List.of());
+    @Test void noPublishedRowsAndModelMismatchDoNotReadUnapprovedDetails() {
+        linked(19);
+        permit(Map.of());
         assertEquals(AiToolResult.Status.EMPTY, flow().status());
-        var first = mock(UiEqp.class); when(first.modelVersionKey()).thenReturn(19L);
-        var next = mock(UiEqp.class); when(next.modelVersionKey()).thenReturn(20L);
-        when(equipment.findByEqpId("ETC_001")).thenReturn(Optional.of(first), Optional.of(next));
-        assertEquals(AiToolResult.Status.CONFLICT, flow().status());
+        linked(20);
+        assertEquals(AiToolResult.Status.DENIED, flow().status());
+        verifyNoInteractions(flowPort);
+    }
+
+    private void permit(Map<Long, Set<String>> fields) {
+        when(approvals.readFlows(eq("7"), eq(TcAiApprovalPort.FLOW_PERMISSIONS), eq("ETC_001"), any(), any(), any(AiToolResult.class)))
+                .thenAnswer(invocation -> {
+                    java.util.function.Function<TcAiApprovalPort.FlowAccess, AiToolResult> read = invocation.getArgument(4);
+                    return read.apply(new TcAiApprovalPort.FlowAccess(19, fields));
+                });
     }
 
     @Test void catalogIsNeverAnEquipmentAssociationAndNoWriteFacadeIsCalled() {
@@ -167,15 +179,16 @@ class TcAiContextToolsTest {
         verifyNoInteractions(simulator);
     }
 
-    @Test void truncatedFlowCannotCertifyCompleteStructureAndCrossVersionCollectIsRejected() {
-        active(7, Set.of("EQP_READ","MODEL_READ")); linked(19);
-        when(flowPort.findFlowSummaries(19)).thenReturn(List.of(new UiMessageFlowSummary(31,"WF","S6F11","Collect")));
-        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(Optional.of(new UiMessageFlow(31,"WF","S6F11","E1",null,"x".repeat(5000),"Collect",null,List.of(),List.of())));
-        var partial=flow();assertEquals(AiToolResult.Status.PARTIAL,partial.status());
-        assertTrue(partial.missingFields().contains("textTruncated"));assertTrue(partial.items().getFirst().text().length()<=4000);
-        var foreign=new UiModelDcopItem(1L,20,"other",null,null,null,null,null,null);
-        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(Optional.of(new UiMessageFlow(31,"WF","S6F11","E1",null,null,"Collect",null,List.of(foreign),List.of(1L))));
-        assertThrows(IllegalStateException.class,this::flow);
+    @Test void unpublishedFlowSectionsDoNotAffectThePublishedIdentity() {
+        linked(19);
+        permit(Map.of(31L, TcAiApprovalPort.FLOW_FIELDS));
+        var foreign = new UiModelDcopItem(1L, 20, "other", null, null, null, null, null, null);
+        when(flowPort.findFlowByMessageFlowKey(19, 31)).thenReturn(Optional.of(new UiMessageFlow(
+                31, "WF", "S6F11", "E1", null, "x".repeat(5000), "Collect", null, List.of(foreign), List.of(1L))));
+        var result = flow();
+        assertEquals(AiToolResult.Status.SUCCESS, result.status());
+        assertEquals(Map.of("identity", Map.of("workflowName", "WF", "messageName", "S6F11")), result.items().getFirst().values());
+        assertFalse(result.items().getFirst().text().contains("Collect"));
     }
 
     @Test void emptyCatalogAndHistoryAreUnknownAssociationInsteadOfSuccessfulScenario() {

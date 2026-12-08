@@ -44,6 +44,7 @@ import org.springframework.context.annotation.Import;
         JpaUserCrudPort.class,
         JpaUserGroupMappingPort.class,
         JpaUserPort.class,
+        TcAiApprovalStore.class,
         UiEqpRoutePartitionDbAdapter.class,
         UiFinalizedRevisionDbAdapter.class
 })

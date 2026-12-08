@@ -307,7 +307,7 @@ class TcAiToolConfigurationTest {
     void dbExceptionsAndLateResultsUseCommonDispatcherBoundaries() {
         when(port.readModels(null)).thenThrow(new IllegalStateException("시험 저장소 장애"));
         var clock = Clock.fixed(OBSERVED, ZoneOffset.UTC);
-        try (var dispatcher = new AiToolDispatcher(clock)) {
+        try (var dispatcher = new AiToolDispatcher(clock, 8, 0, java.time.Duration.ofSeconds(60))) {
             var registration = configuration.tcAiModelRead();
             var failure = assertThrows(AiIdentityService.Failure.class, () -> dispatcher.execute(registration.handler(),
                     OBSERVED.plusSeconds(10), ignored -> call(registration.toolId(), Map.of())));
@@ -323,10 +323,14 @@ class TcAiToolConfigurationTest {
 
     @Test
     void resultCompletedAfterDeadlineCannotBecomeSuccess() {
-        when(port.readModels(null)).thenReturn(List.of(fact(model(3, null))));
+        var time = new AtomicReference<>(OBSERVED);
         var clock = mock(Clock.class);
-        when(clock.instant()).thenReturn(OBSERVED, OBSERVED, OBSERVED.plusSeconds(11));
-        try (var dispatcher = new AiToolDispatcher(clock)) {
+        when(clock.instant()).thenAnswer(ignored -> time.get());
+        when(port.readModels(null)).thenAnswer(ignored -> {
+            time.set(OBSERVED.plusSeconds(11));
+            return List.of(fact(model(3, null)));
+        });
+        try (var dispatcher = new AiToolDispatcher(clock, 8, 0, java.time.Duration.ofSeconds(60))) {
             var registration = configuration.tcAiModelRead();
             var failure = assertThrows(AiIdentityService.Failure.class, () -> dispatcher.execute(registration.handler(),
                     OBSERVED.plusSeconds(10), ignored -> call(registration.toolId(), Map.of())));
@@ -351,6 +355,7 @@ class TcAiToolConfigurationTest {
                 .withBean(SessionPort.class, () -> mock(SessionPort.class))
                 .withBean(UserPort.class, () -> mock(UserPort.class))
                 .withBean(PermissionPort.class, () -> mock(PermissionPort.class))
+                .withBean(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class, () -> mock(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class))
                 .withBean(com.nori.tc.ui.core.port.db.EqpQueryPort.class, () -> mock(com.nori.tc.ui.core.port.db.EqpQueryPort.class))
                 .withBean(com.nori.tc.ui.core.service.ModelFlowQueryService.class, () -> mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class))
                 .withBean(UiAuthProperties.class, () -> new UiAuthProperties(8, 300, 30, 100, null, null, null, null, null, null, null, List.of()))
@@ -563,6 +568,7 @@ class TcAiToolConfigurationTest {
         new ApplicationContextRunner().withUserConfiguration(TcAiToolConfiguration.class)
                 .withBean(UserPort.class, () -> mock(UserPort.class))
                 .withBean(PermissionPort.class, () -> mock(PermissionPort.class))
+                .withBean(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class, () -> mock(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class))
                 .withBean(com.nori.tc.ui.core.port.db.EqpQueryPort.class, () -> mock(com.nori.tc.ui.core.port.db.EqpQueryPort.class))
                 .withBean(com.nori.tc.ui.core.service.ModelFlowQueryService.class, () -> mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class))
                 .withPropertyValues("nori.ai.integration.enabled=true")
