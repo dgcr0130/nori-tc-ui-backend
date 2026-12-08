@@ -97,8 +97,11 @@ public class TcAiRedisReadAdapter implements TcAiReadPort.RedisReads {
             for (Object raw : values) {
                 budget.check();
                 RedisCommLogEntry entry = convert(raw, RedisCommLogEntry.class);
+                String publicRef = eqp.equals(entry.getEqpId()) ? CommLogFact.publicIdentity(
+                        source, key, entry.getEqpId(), entry.getTimestampMs(), entry.getDirection(),
+                        entry.getSource(), entry.getMessageName(), entry.getPayload()) : null;
                 facts.add(new CommLogFact(source, key, facts.size(), entry.getTimestampMs(),
-                        entry.getDirection(), entry.getMessageName()));
+                        entry.getDirection(), entry.getMessageName(), publicRef));
             }
             budget.check();
             return facts;

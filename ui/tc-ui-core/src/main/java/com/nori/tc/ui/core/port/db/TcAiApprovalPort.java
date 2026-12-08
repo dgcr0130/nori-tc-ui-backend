@@ -45,6 +45,16 @@ public interface TcAiApprovalPort {
     <T> T readFlows(String subject, Set<String> ceiling, String eqpId, Instant expiresAt,
                     Function<FlowAccess, T> read, T denied);
 
+    record PublicAccess(Map<String, Set<String>> fieldsByRow, Set<String> currentPermissions) {
+        public PublicAccess {
+            fieldsByRow = Map.copyOf(fieldsByRow);
+            currentPermissions = Set.copyOf(currentPermissions);
+        }
+    }
+
+    <T> T readPublic(String subject, Set<String> ceiling, TcAiPublicTool tool, String resource,
+                     Instant expiresAt, Function<PublicAccess, T> read, T denied);
+
     static String flowRow(String eqpId, long version, long flowId) {
         return eqpId + ":model:" + version + ":flow:" + flowId;
     }

@@ -179,6 +179,25 @@ class TcAiRedisReadAdapterTest {
     }
 
     @Test
+    void publicCommunicationIdentitySurvivesRotationAndDoesNotFollowAnIndex() {
+        var from = Instant.EPOCH;
+        var to = from.plusSeconds(1);
+        var first = Map.of("eqpId", "EQP", "timestampMs", 1L, "messageName", "S3F17", "payload", "A");
+        var next = Map.of("eqpId", "EQP", "timestampMs", 1L, "messageName", "S3F17", "payload", "B");
+        var wrong = Map.of("eqpId", "OTHER", "timestampMs", 1L, "messageName", "S3F17", "payload", "B");
+        var pair = new LinkedHashSet<Object>(List.of(first, next));
+        when(zset.rangeByScore("tc:gateway:comm-log:EQP", 0D, 999D))
+                .thenReturn(pair, Set.of(next), Set.of(wrong));
+        var before = adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget());
+        var after = adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget()).getFirst();
+        assertNotNull(before.getFirst().publicRef());
+        assertNotEquals(before.getFirst().publicRef(), after.publicRef());
+        assertEquals(before.getLast().publicRef(), after.publicRef());
+        assertEquals(before.getFirst().ref(), after.ref());
+        assertNull(adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget()).getFirst().publicRef());
+    }
+
+    @Test
     void communicationCommandOrConversionFailureIsNotEmpty() {
         when(zset.rangeByScore(anyString(), anyDouble(), anyDouble())).thenReturn(Set.of("wrong-type"));
         assertThrows(SourceReadException.class, () -> adapter.readCommLogs(Source.BUSINESS, "EQP", Instant.EPOCH,

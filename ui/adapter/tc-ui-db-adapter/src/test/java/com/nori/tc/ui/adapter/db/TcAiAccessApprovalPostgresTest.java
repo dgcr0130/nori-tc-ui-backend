@@ -7,6 +7,7 @@ import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Boundary;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.QueryUse;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Scope;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +88,30 @@ class TcAiAccessApprovalPostgresTest {
             var use = new QueryUse(grant.id(), "TC", SUBJECT, resource.jobId(), DIGEST, FLOW_TOOL, EQP, DIGEST, "phase3", end());
             assertTrue(store.consumeQuery(use));
             assertFalse(store.consumeQuery(use));
+            var connectionTool = TcAiPublicTool.CONNECTION;
+            var entry = new Scope(connectionTool.id(), EQP, null, null, DIGEST, connectionTool.permissions());
+            var boundConnection = boundary("QUERY_SEND", entry);
+            assertFalse(store.approveSend(boundConnection).allowed());
+            var fieldName = "runtimeState.connectionState";
+            for (var row : List.of(List.of("", ""), List.of(EQP, ""), List.of(EQP, fieldName))) {
+                writes.update("INSERT INTO tc_ai_public_scope VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        Long.parseLong(SUBJECT), connectionTool.id(), EQP, row.get(0), row.get(1));
+            }
+            var connectionGrant = store.approveSend(boundConnection);
+            assertTrue(connectionGrant.allowed());
+            var connectionUse = new QueryUse(connectionGrant.id(), "TC", SUBJECT, boundConnection.jobId(), DIGEST,
+                    connectionTool.id(), EQP, DIGEST, "phase3", end());
+            assertTrue(store.consumeQuery(connectionUse));
+            assertFalse(store.consumeQuery(connectionUse));
+            var connectionField = boundary("RESULT_READ",
+                    new Scope(connectionTool.id(), EQP, EQP, fieldName, DIGEST, connectionTool.permissions()));
+            assertTrue(store.checkCurrent(connectionField).allowed());
+            assertEquals(Map.of(EQP, Set.of(fieldName)), store.readPublic(SUBJECT, PERMISSIONS, connectionTool, EQP,
+                    end(), TcAiApprovalPort.PublicAccess::fieldsByRow, Map.<String, Set<String>>of()));
+            writes.update("DELETE FROM tc_ai_public_scope WHERE user_pk=? AND tool_id=? AND row_id<>''",
+                    Long.parseLong(SUBJECT), connectionTool.id());
+            assertFalse(store.checkCurrent(connectionField).allowed());
+            assertTrue(store.checkCurrent(boundary("QUERY_RESULT", entry)).allowed());
             assertThrows(org.springframework.dao.DataAccessException.class, () ->
                     writes.update("UPDATE tc_ai_send_approval SET input_digest = ? WHERE decision_id = ?", DIGEST, grant.id()));
 

@@ -1,7 +1,12 @@
 package com.nori.tc.ui.core.ai;
 
 import java.time.Instant;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,12 +47,45 @@ public final class TcAiRedisFacts {
     public record DlqFact(Source source, String key, int readOrder, DlqEntry entry) {
         public Instant time() { return entry.occurredAt() > 0 ? Instant.ofEpochMilli(entry.occurredAt()) : null; }
         public String ref() { return source.value() + ":" + key + ":" + readOrder; }
+        public String publicRef() {
+            String id = switch (entry) {
+                case GatewayEntry gateway -> gateway.dlqId();
+                case BusinessEntry business -> business.dlqId();
+            };
+            return id == null || id.isBlank() ? null : "dlq:" + source.value() + ":"
+                    + stableDigest(key, id, entry.equipment(), Long.toString(entry.occurredAt()));
+        }
     }
 
     public record CommLogFact(Source source, String key, int readOrder, long timestampMs,
-            String direction, String messageName) {
+            String direction, String messageName, String publicRef) {
+        public CommLogFact(Source source, String key, int readOrder, long timestampMs, String direction, String messageName) {
+            this(source, key, readOrder, timestampMs, direction, messageName, null);
+        }
+
+        public static String publicIdentity(Source source, String key, String equipment, long timestampMs,
+                                            String direction, String sourceType, String messageName, String payload) {
+            return "comm:" + source.value() + ":" + stableDigest(key, equipment, Long.toString(timestampMs),
+                    direction, sourceType, messageName, payload);
+        }
+
         public Instant time() { return Instant.ofEpochMilli(timestampMs); }
         public String ref() { return source.value() + ":" + key + ":" + readOrder; }
+    }
+
+    private static String stableDigest(String... fields) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            // 순번이 바뀌어도 동일 원천 행을 가리키며 null과 공백도 서로 다른 식별자입니다.
+            for (String field : fields) {
+                byte[] bytes = field == null ? null : field.getBytes(StandardCharsets.UTF_8);
+                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes == null ? -1 : bytes.length).array());
+                if (bytes != null) digest.update(bytes);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("원천 행 식별자를 생성할 수 없습니다.", unavailable);
+        }
     }
 
     /** Redis 명령 전후에 검사하여 취소된 처리가 다음 읽기로 진행하지 않게 합니다. */
