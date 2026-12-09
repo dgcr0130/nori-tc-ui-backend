@@ -49,6 +49,7 @@ dependencies {
     implementation("com.nori.common:nori-common-foundation:0.0.4")
 
     implementation("org.springframework:spring-jdbc")
+    implementation("com.nori.ai:ai-integration-spring-boot-starter:1.0.8-phase7.1")
     implementation(libs.jackson.databind)
     implementation(libs.slf4j.api)
 
