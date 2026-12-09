@@ -26,6 +26,7 @@ import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.*;
@@ -43,17 +44,20 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
+import org.springframework.boot.web.server.servlet.context.AnnotationConfigServletWebServerApplicationContext;
+import org.springframework.boot.web.servlet.DelegatingFilterProxyRegistrationBean;
+import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.*;
 import org.springframework.core.env.PropertiesPropertySource;
 import org.springframework.core.io.support.ResourcePropertySource;
-import org.springframework.http.HttpMethod;
-import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.DispatcherServlet;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -84,12 +88,10 @@ class TcAiIntegrationTest {
     private final List<JsonNode> results = new CopyOnWriteArrayList<>();
     private final List<String> privateMarkers = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> gatewayFailure = new AtomicReference<>();
-    private AnnotationConfigWebApplicationContext context;
+    private AnnotationConfigServletWebServerApplicationContext context;
     private MockMvc mvc;
     private HttpServer gateway;
-    private HttpServer backend;
     private ExecutorService gatewayThreads;
-    private ExecutorService backendThreads;
     private HttpClient client;
     private KeyPair pair;
     private String sessionToken;
@@ -118,14 +120,13 @@ class TcAiIntegrationTest {
                     new CommLogFact(source, "tc:" + source.value() + ":comm-log:EQP", 0, FROM.toEpochMilli(), "RECV", "S3F17")));
         }
         gatewayThreads = Executors.newFixedThreadPool(2, Thread.ofPlatform().name("tc-ai-test-gateway-", 0).factory());
-        backendThreads = Executors.newFixedThreadPool(4, Thread.ofPlatform().name("tc-ai-test-backend-", 0).factory());
         gateway = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         gateway.setExecutor(gatewayThreads);
         gateway.createContext("/v1/query", this::gatewayQuery);
         gateway.start();
         Properties local = credentials();
-        context = new AnnotationConfigWebApplicationContext();
-        context.setServletContext(new MockServletContext());
+        // 공통 내부 조회는 Servlet 비동기 완료 및 출력 연결의 실제 수명을 사용합니다.
+        context = new AnnotationConfigServletWebServerApplicationContext();
         // starter 자원을 명시적 입력으로 읽어 실제 앱의 자동 로딩과 구별합니다.
         context.getEnvironment().getPropertySources().addLast(new ResourcePropertySource("tc-ai-file", "classpath:application.properties"));
         context.getEnvironment().getPropertySources().addFirst(new PropertiesPropertySource("local-test-only", local));
@@ -135,6 +136,7 @@ class TcAiIntegrationTest {
             factory.registerSingleton("testEqpManagement", management);
             factory.registerSingleton("testEqpQueries", mock(EqpQueryPort.class));
             factory.registerSingleton("testModelFlows", mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
+            factory.registerSingleton("testAiApprovals", mock(TcAiApprovalPort.class));
             factory.registerSingleton("testSessions", sessions);
             factory.registerSingleton("testUsers", users);
             factory.registerSingleton("testPermissions", permissions);
@@ -154,11 +156,6 @@ class TcAiIntegrationTest {
         context.register(WebHost.class, UiSecurityConfig.class, AiIntegrationAutoConfiguration.class);
         context.refresh();
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        // HTTP bridge는 시험에서만 servlet 요청을 전달하며 제품 Controller를 추가하지 않습니다.
-        backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        backend.setExecutor(backendThreads);
-        backend.createContext("/", this::backendRequest);
-        backend.start();
         client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
         logs = new ListAppender<>(); logs.start(); root.addAppender(logs);
@@ -168,14 +165,11 @@ class TcAiIntegrationTest {
     void closeResources() throws Exception {
         if (root != null) { root.detachAppender(logs); logs.stop(); }
         if (gateway != null) gateway.stop(0);
-        if (backend != null) backend.stop(0);
         if (client != null) client.close();
         if (context != null) context.close();
-        for (ExecutorService executor : Arrays.asList(gatewayThreads, backendThreads)) {
-            if (executor != null) {
-                executor.shutdownNow();
-                assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS), "HTTP 대역 스레드 종료");
-            }
+        if (gatewayThreads != null) {
+            gatewayThreads.shutdownNow();
+            assertTrue(gatewayThreads.awaitTermination(5, TimeUnit.SECONDS), "HTTP 대역 스레드 종료");
         }
     }
 
@@ -430,7 +424,7 @@ class TcAiIntegrationTest {
         var session = send("GET", "/api/ai/session", sessionCookie(), null);
         assertEquals(200, session.statusCode());
         String csrf = JSON.readTree(session.body()).at("/csrf/token").asString();
-        var request = HttpRequest.newBuilder(URI.create(base(backend) + "/api/ai/v1/query"))
+        var request = HttpRequest.newBuilder(URI.create(backendBase() + "/api/ai/v1/query"))
                 .header("Cookie", sessionCookie() + "; NORI_AI_XSRF=" + csrf).header("X-Nori-AI-CSRF", csrf)
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
                         "{\"question\":\"시험 질문\",\"context\":{\"timezone\":\"UTC\",\"referenceTime\":\"2026-11-23T00:00:00Z\"}}"));
@@ -443,37 +437,15 @@ class TcAiIntegrationTest {
         body.put("subject", claims.get("sub").asString()); body.put("delegationId", claims.get("dlg").asString());
         body.put("permissionDigest", claims.get("pdg").asString()); body.put("arguments", arguments); body.put("targets", List.of());
         body.put("deadline", Instant.now().plusSeconds(10).toString());
-        var request = HttpRequest.newBuilder(URI.create(base(backend) + "/internal/ai/v1/query"))
+        var request = HttpRequest.newBuilder(URI.create(backendBase() + "/internal/ai/v1/query"))
                 .header("Authorization", "Bearer " + gatewayToken).header("X-Request-Id", JOB)
                 .header("X-Actor-Subject", claims.get("sub").asString()).header("X-Delegation-Id", claims.get("dlg").asString())
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private void backendRequest(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            try {
-                var request = MockMvcRequestBuilders.request(HttpMethod.valueOf(exchange.getRequestMethod()), exchange.getRequestURI())
-                        .content(exchange.getRequestBody().readAllBytes());
-                exchange.getRequestHeaders().forEach((name, values) -> values.forEach(value -> request.header(name, value)));
-                String cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
-                if (cookieHeader != null) {
-                    for (String cookie : cookieHeader.split(";")) {
-                        String[] parts = cookie.strip().split("=", 2);
-                        request.cookie(new Cookie(parts[0], parts[1]));
-                    }
-                }
-                var response = mvc.perform(request).andReturn().getResponse();
-                for (String name : response.getHeaderNames()) exchange.getResponseHeaders().put(name, new ArrayList<>(response.getHeaders(name)));
-                byte[] body = response.getContentAsByteArray();
-                exchange.sendResponseHeaders(response.getStatus(), body.length == 0 ? -1 : body.length);
-                if (body.length > 0) exchange.getResponseBody().write(body);
-            } catch (Exception failure) { throw new IOException("시험 HTTP bridge 실패", failure); }
-        }
-    }
-
     private HttpResponse<String> send(String method, String path, String cookie, String body) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create(base(backend) + path)).method(method,
+        var request = HttpRequest.newBuilder(URI.create(backendBase() + path)).method(method,
                 body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         if (cookie != null) request.header("Cookie", cookie);
         if (body != null) request.header("Content-Type", "application/json");
@@ -482,6 +454,7 @@ class TcAiIntegrationTest {
     private String sessionCookie() { return "TC_UI_AUTH=" + sessionToken; }
     private String marker(String kind) { String value = kind + "-" + UUID.randomUUID(); privateMarkers.add(value); return value; }
     private static String base(HttpServer server) { return "http://127.0.0.1:" + server.getAddress().getPort(); }
+    private String backendBase() { return "http://127.0.0.1:" + context.getWebServer().getPort(); }
     private static Set<String> permissionSet(JsonNode claims) {
         Set<String> result = new HashSet<>(); claims.get("perm").forEach(value -> result.add(value.asString())); return result;
     }
@@ -501,6 +474,17 @@ class TcAiIntegrationTest {
     @EnableWebMvc
     @Import(Probe.class)
     static class WebHost {
+        @Bean TomcatServletWebServerFactory webServer() throws IOException {
+            var factory = new TomcatServletWebServerFactory(0);
+            factory.setAddress(InetAddress.getByName("127.0.0.1"));
+            return factory;
+        }
+        @Bean ServletRegistrationBean<DispatcherServlet> dispatcher(WebApplicationContext context) {
+            return new ServletRegistrationBean<>(new DispatcherServlet(context), "/");
+        }
+        @Bean DelegatingFilterProxyRegistrationBean securityProxy() {
+            return new DelegatingFilterProxyRegistrationBean("springSecurityFilterChain");
+        }
         @Bean tools.jackson.databind.ObjectMapper json() { return JSON; }
         @Bean UiTokenAuthenticationFilter tokenFilter(ValidateTokenUseCase auth, UiAuthProperties properties) {
             return new UiTokenAuthenticationFilter(auth, JSON, properties);
