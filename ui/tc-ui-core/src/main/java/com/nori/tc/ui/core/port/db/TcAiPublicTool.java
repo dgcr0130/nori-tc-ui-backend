@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** 각 도구의 승인과 반환값 투영이 같은 필드 계약을 사용합니다. */
+/** TC 업무 도구 계약의 유일 정의입니다. 승인·반환값 투영·호스트 계약이 같은 필드 계약을 사용합니다. */
 public enum TcAiPublicTool {
     CONNECTION("tc.eqp.getConnectionState", "eqp:string",
             "eqpId:string,observationStatus:string,runtimeState.connectionState:string", "EQP_READ"),
@@ -18,7 +18,13 @@ public enum TcAiPublicTool {
             "direction:string,messageName:string,occurredAt:instant", "COMM_LOG_READ"),
     DLQ("tc.dlq.list", "eqp:string,from:instant,to:instant",
             "entry.occurredAt:instant,entry.reasonCode:string,entry.stage:string,source:string", "DLQ_READ"),
-    SELF("tc.auth.myPermissions", "self.v1", "observedAt:instant,permissionCodes:strings", null);
+    SELF("tc.auth.myPermissions", "self.v1", "observedAt:instant,permissionCodes:strings"),
+    FLOWS("tc.model.flows", "eqp:string", "identity.messageName:string,identity.workflowName:string",
+            "EQP_READ", "MODEL_READ"),
+    DEMO("tc.demo.scenarios", "eqp:string",
+            "association:string,catalogCount:integer,completedCycleCount:integer,createdAt:string,eqpId:string,"
+                    + "erroredCycleCount:integer,mode:string,observation:string,runId:string,runState:string,"
+                    + "scenarioId:string,targetState:string", "LIVE_MAP_DEMO_RUN_READ");
 
     private static final Map<String, TcAiPublicTool> BY_ID = Arrays.stream(values())
             .collect(Collectors.toUnmodifiableMap(TcAiPublicTool::id, tool -> tool));
@@ -29,11 +35,11 @@ public enum TcAiPublicTool {
     private final Set<String> permissions;
     private final Set<String> fields;
 
-    TcAiPublicTool(String id, String input, String output, String permission) {
+    TcAiPublicTool(String id, String input, String output, String... permissions) {
         this.id = id;
         this.input = input;
         this.output = output;
-        this.permissions = permission == null ? Set.of() : Set.of(permission);
+        this.permissions = Set.of(permissions);
         this.fields = Arrays.stream(output.split(",")).map(field -> field.substring(0, field.indexOf(':')))
                 .collect(Collectors.toUnmodifiableSet());
     }

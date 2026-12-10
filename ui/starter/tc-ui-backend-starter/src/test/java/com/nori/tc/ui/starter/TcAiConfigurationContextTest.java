@@ -54,6 +54,9 @@ class TcAiConfigurationContextTest {
             assertThat(context.getBeansOfType(registration).values()).extracting(AiToolRegistration::toolId)
                     .containsExactlyInAnyOrder("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState", "tc.eqp.readRegistration",
                             "tc.model.read", "tc.dlq.list", "tc.commLogs.search", "tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
+            assertThat(context.getBeansOfType(com.nori.ai.integration.api.AiDocumentScopeRegistration.class).values())
+                    .extracting(com.nori.ai.integration.api.AiDocumentScopeRegistration::toolId)
+                    .containsExactlyInAnyOrder("document.user", "document.admin");
         });
     }
 }

@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.nori.ai.integration.api.*;
+import com.nori.ai.integration.config.AiContractCatalog;
 import com.nori.ai.integration.config.AiIntegrationAutoConfiguration;
 import com.nori.ai.integration.config.AiIntegrationProperties;
 import com.nori.ai.integration.security.AiDelegationCodec;
@@ -73,7 +74,7 @@ class TcAiIntegrationTest {
     private static final Instant FROM = Instant.parse("2026-11-23T00:00:00Z");
     private static final String JOB = "12d55b20-b2e1-42d0-8e6f-fd151206f433";
     private static final Set<String> ALL = Set.of("EQP_READ", "MODEL_READ", "DLQ_READ", "COMM_LOG_READ",
-            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ");
+            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ");
     private static final List<Path> TEMP_DIRECTORIES = new CopyOnWriteArrayList<>();
     @TempDir Path directory;
     private final TcAiReadPort db = mock(TcAiReadPort.class);
@@ -112,7 +113,7 @@ class TcAiIntegrationTest {
         when(permissions.findPermissionCodesByUserPk(7)).thenAnswer(invocation -> currentPermissions.get());
         when(cachedAuth.execute(sessionToken)).thenReturn(new UserPrincipal(7, "fixture-user", Set.of("EQP_READ")));
         when(db.readEquipment("EQP")).thenReturn(Optional.empty());
-        when(db.readModels(null)).thenReturn(List.of());
+        when(db.readModels("EQP")).thenReturn(List.of());
         when(management.getManageDetail("EQP")).thenReturn(Optional.empty());
         for (Source source : Source.values()) {
             when(redis.readDlq(eq(source), any())).thenReturn(List.of(dlqFact(source, 0)));
@@ -136,7 +137,7 @@ class TcAiIntegrationTest {
             factory.registerSingleton("testEqpManagement", management);
             factory.registerSingleton("testEqpQueries", mock(EqpQueryPort.class));
             factory.registerSingleton("testModelFlows", mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
-            factory.registerSingleton("testAiApprovals", mock(TcAiApprovalPort.class));
+            factory.registerSingleton("testAiApprovals", visibleApprovals());
             factory.registerSingleton("testSessions", sessions);
             factory.registerSingleton("testUsers", users);
             factory.registerSingleton("testPermissions", permissions);
@@ -186,10 +187,11 @@ class TcAiIntegrationTest {
         assertTrue(properties.enabled());
         assertEquals(AiIntegrationProperties.BrowserCredential.COOKIE, properties.browserCredential());
         assertEquals("TC", properties.systemId()); assertEquals("tc-ui-backend", properties.issuer());
-        assertEquals(ALL, Set.copyOf(properties.permissionCodes())); assertEquals("AI_REVIEW", properties.reviewPermission());
+        var catalog = context.getBean(AiContractCatalog.class);
+        assertEquals(ALL, Set.copyOf(catalog.permissionCodes())); assertEquals("AI_REVIEW", properties.reviewPermission());
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
-        assertEquals(properties.tools().stream().map(AiIntegrationProperties.Tool::id).sorted().toList(), registered);
+        assertTrue(registered.stream().allMatch(tool -> catalog.contract(tool) != null));
         assertEquals(9, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
@@ -202,7 +204,7 @@ class TcAiIntegrationTest {
         assertEquals("READ", assertions.getFirst().get("scope").asString());
         assertEquals(60, assertions.getFirst().get("exp").asLong() - assertions.getFirst().get("iat").asLong());
         assertEquals(ALL, permissionSet(assertions.getFirst()));
-        verify(db).readEquipment("EQP"); verify(db).readModels(null);
+        verify(db).readEquipment("EQP"); verify(db).readModels("EQP");
         verify(management).getManageDetail("EQP");
         verify(redis).readDlq(eq(Source.GATEWAY), any());
         verify(redis).readCommLogs(eq(Source.BUSINESS), eq("EQP"), eq(FROM), eq(FROM.plusSeconds(10)), any());
@@ -217,7 +219,9 @@ class TcAiIntegrationTest {
         var response=internal(claims,"tc.auth.myPermissions",Map.of());
         assertEquals(200,response.statusCode());var result=JSON.readTree(response.body());
         assertEquals("PARTIAL",result.path("status").asString());
-        assertEquals("7",result.at("/data/items/0/values/subject").asString());
+        // 공개 투영은 계약 필드(observedAt·permissionCodes)만 남기고 subject 같은 원문 값을 내보내지 않습니다.
+        assertTrue(result.at("/data/items/0/values/subject").isMissingNode());
+        assertEquals("승인된 업무 자료",result.at("/data/items/0/text").asString());
         assertTrue(JSON.writeValueAsString(result.at("/data/items/0/values/permissionCodes")).contains("MODEL_WRITE"));
         currentPermissions.set(Set.of());
         var revoked=JSON.readTree(internal(claims,"tc.auth.myPermissions",Map.of()).body());
@@ -264,26 +268,25 @@ class TcAiIntegrationTest {
         }
         verifyNoInteractions(redis);
         clearInvocations(users, permissions);
-        assertEquals(200, internal(old, "tc.dlq.list", Map.of()).statusCode());
+        assertEquals(200, internal(old, "tc.dlq.list", period()).statusCode());
         verify(redis).readDlq(eq(Source.GATEWAY), any());
         verifyNoInteractions(users, permissions);
         // 로그아웃도 새 브라우저 요청에 반영되지만 이미 발급한 dlg를 취소하지 않습니다.
         when(sessions.findValidByToken(sessionToken)).thenReturn(Optional.empty());
         assertEquals(401, send("GET", "/api/ai/session", sessionCookie(), null).statusCode());
-        assertEquals(200, internal(old, "tc.dlq.list", Map.of()).statusCode());
+        assertEquals(200, internal(old, "tc.dlq.list", period()).statusCode());
     }
 
     @Test
     void connectionRequiresEqpReadAndDenialOrSourceFailureNeverReadsOperationalSnapshot() throws Exception {
-        var tool = context.getBean(AiIntegrationProperties.class).tools().stream()
-                .filter(value -> value.id().equals("tc.eqp.getConnectionState")).findFirst().orElseThrow();
-        assertEquals(List.of("EQP_READ"), tool.requiredPermissions());
+        String connection = "tc.eqp.getConnectionState";
+        assertEquals(Set.of("EQP_READ"), context.getBean(AiContractCatalog.class).contract(connection).requiredPermissions());
         currentPermissions.set(Set.of("EQP_READ"));
         assertEquals(202, question().statusCode());
         var claims = assertions.getLast();
         clearInvocations(db, management);
         when(db.readConnection("ETC_001")).thenReturn(Optional.of(new EqpQueryPort.EqpRuntimeStateView(null, null, "OFFLINE", null)));
-        var response = internal(claims, tool.id(), Map.of("eqp", "ETC_001"));
+        var response = internal(claims, connection, Map.of("eqp", "ETC_001"));
         assertEquals(200, response.statusCode());
         var body = JSON.readTree(response.body());
         assertEquals("SUCCESS", body.get("status").asString());
@@ -295,20 +298,18 @@ class TcAiIntegrationTest {
         assertEquals(403, internal(claims, "tc.model.read", Map.of()).statusCode());
         verify(db, never()).readModels(any());
         when(db.readConnection("ETC_001")).thenThrow(new IllegalStateException("시험 원천 실패"));
-        assertEquals(503, internal(claims, tool.id(), Map.of("eqp", "ETC_001")).statusCode());
+        assertEquals(503, internal(claims, connection, Map.of("eqp", "ETC_001")).statusCode());
         currentPermissions.set(Set.of("MODEL_READ"));
         assertEquals(202, question().statusCode());
         clearInvocations(db);
-        assertEquals(403, internal(assertions.getLast(), tool.id(), Map.of("eqp", "ETC_001")).statusCode());
+        assertEquals(403, internal(assertions.getLast(), connection, Map.of("eqp", "ETC_001")).statusCode());
         verifyNoInteractions(db);
     }
 
     @Test
     void registrationRequiresOnlyEqpReadAndDenialDoesNotReadManagementDetail() throws Exception {
-        var tools = context.getBean(AiIntegrationProperties.class).tools();
-        assertEquals(List.of(List.of("EQP_READ")), tools.stream()
-                .filter(tool -> tool.id().equals("tc.eqp.readRegistration"))
-                .map(AiIntegrationProperties.Tool::requiredPermissions).toList());
+        assertEquals(Set.of("EQP_READ"),
+                context.getBean(AiContractCatalog.class).contract("tc.eqp.readRegistration").requiredPermissions());
         currentPermissions.set(Set.of("EQP_READ"));
         assertEquals(202, question().statusCode());
         assertNull(gatewayFailure.get());
@@ -335,7 +336,7 @@ class TcAiIntegrationTest {
         var result = results.get(2);
         assertEquals(100, result.at("/data/items").size());
         assertEquals("PARTIAL", result.get("status").asString());
-        assertThat(JSON.writeValueAsString(result.get("missingFields"))).contains("completeness", "truncatedItems");
+        assertThat(JSON.writeValueAsString(result.get("missingFields"))).contains("publicProjection", "truncatedItems");
         assertEquals(1, result.at("/retentionMeta/missingRanges").size());
         assertEquals(FROM.toString(), result.at("/retentionMeta/missingRanges/0/from").asString());
         assertEquals(FROM.plusNanos(1).toString(), result.at("/retentionMeta/missingRanges/0/to").asString());
@@ -345,8 +346,8 @@ class TcAiIntegrationTest {
     void failureStagesAreLoggedWithoutCredentialsBodiesJwsDelegationsOrKeys() throws Exception {
         assertEquals(202, question().statusCode()); assertNull(gatewayFailure.get());
         var claims = assertions.getFirst();
-        when(db.readModels(null)).thenThrow(new IllegalStateException(marker("handler-body")));
-        assertEquals(503, internal(claims, "tc.model.read", Map.of()).statusCode());
+        when(db.readModels("EQP")).thenThrow(new IllegalStateException(marker("handler-body")));
+        assertEquals(503, internal(claims, "tc.model.read", Map.of("eqp", "EQP")).statusCode());
         when(permissions.findPermissionCodesByUserPk(7)).thenThrow(new IllegalStateException(marker("identity-body")));
         assertEquals(503, send("GET", "/api/ai/session", sessionCookie(), null).statusCode());
         String text = String.join("\n", logs.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
@@ -398,10 +399,10 @@ class TcAiIntegrationTest {
                 privateMarkers.add(claims.get("dlg").asString()); assertions.add(claims);
                 for (String tool : List.of("tc.eqp.getOperationalSnapshot", "tc.model.read", "tc.dlq.list", "tc.commLogs.search",
                         "tc.eqp.readRegistration")) {
+                    // 공개 투영은 도구 계약의 자원 인자를 요구합니다(설비, Redis 도구는 기간 포함).
                     Map<String, Object> args = switch (tool) {
-                        case "tc.eqp.getOperationalSnapshot", "tc.eqp.readRegistration" -> Map.of("eqp", "EQP");
-                        case "tc.commLogs.search" -> Map.of("eqp", "EQP", "from", FROM.toString(), "to", FROM.plusSeconds(10).toString());
-                        default -> Map.of();
+                        case "tc.dlq.list", "tc.commLogs.search" -> period();
+                        default -> Map.of("eqp", "EQP");
                     };
                     var response = internal(claims, tool, args);
                     assertTrue(Set.of(200, 403).contains(response.statusCode()));
@@ -451,12 +452,28 @@ class TcAiIntegrationTest {
         if (body != null) request.header("Content-Type", "application/json");
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
+    private static Map<String, Object> period() {
+        return Map.of("eqp", "EQP", "from", FROM.toString(), "to", FROM.plusSeconds(10).toString());
+    }
     private String sessionCookie() { return "TC_UI_AUTH=" + sessionToken; }
     private String marker(String kind) { String value = kind + "-" + UUID.randomUUID(); privateMarkers.add(value); return value; }
     private static String base(HttpServer server) { return "http://127.0.0.1:" + server.getAddress().getPort(); }
     private String backendBase() { return "http://127.0.0.1:" + context.getWebServer().getPort(); }
     private static Set<String> permissionSet(JsonNode claims) {
         Set<String> result = new HashSet<>(); claims.get("perm").forEach(value -> result.add(value.asString())); return result;
+    }
+    /** 공개 투영이 항상 적용되므로, 호출 권한 상한이 도구 권한을 덮으면 모든 계약 필드를 보이게 하는 판정 대역입니다. */
+    private TcAiApprovalPort visibleApprovals() {
+        var approvals = mock(TcAiApprovalPort.class);
+        when(approvals.readPublic(any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Set<String> ceiling = invocation.getArgument(1);
+            TcAiPublicTool tool = invocation.getArgument(2);
+            java.util.function.Function<TcAiApprovalPort.PublicAccess, Object> read = invocation.getArgument(5);
+            return ceiling.containsAll(tool.permissions())
+                    ? read.apply(new TcAiApprovalPort.PublicAccess(tool.fields(), currentPermissions.get(), null))
+                    : invocation.getArgument(6);
+        });
+        return approvals;
     }
     private static String encode(BigInteger number) {
         byte[] raw = number.toByteArray(), bytes = new byte[32];

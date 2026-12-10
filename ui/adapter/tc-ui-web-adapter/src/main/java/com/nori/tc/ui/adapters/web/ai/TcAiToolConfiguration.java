@@ -1,6 +1,8 @@
 package com.nori.tc.ui.adapters.web.ai;
 
+import com.nori.ai.integration.api.AiDocumentScopeRegistration;
 import com.nori.ai.integration.api.AiToolCall;
+import com.nori.ai.integration.api.AiToolContract;
 import com.nori.ai.integration.api.AiToolItem;
 import com.nori.ai.integration.api.AiToolRegistration;
 import com.nori.ai.integration.api.AiToolResult;
@@ -10,12 +12,11 @@ import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
+import com.nori.tc.ui.core.port.db.TcAiDocumentScope;
 import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.adapters.web.simulator.LiveMapSimulatorRunFacade;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -35,15 +36,9 @@ public class TcAiToolConfiguration {
     private final TcAiReadService reads;
     private final TcAiApprovalPort publicApprovals;
 
-    TcAiToolConfiguration(final TcAiReadService reads) {
-        this(reads, null, "");
-    }
-
-    @Autowired
-    public TcAiToolConfiguration(final TcAiReadService reads, final TcAiApprovalPort publicApprovals,
-                                 @Value("${nori.ai.host.registration-revision:}") String registrationRevision) {
+    public TcAiToolConfiguration(final TcAiReadService reads, final TcAiApprovalPort publicApprovals) {
         this.reads = reads;
-        this.publicApprovals = registrationRevision.isBlank() ? null : publicApprovals;
+        this.publicApprovals = publicApprovals;
     }
 
     @Bean
@@ -70,13 +65,24 @@ public class TcAiToolConfiguration {
     @Bean
     public AiToolRegistration tcAiModelFlows(final EqpQueryPort equipment, final ModelFlowQueryService flows,
             final TcAiApprovalPort approvals) {
-        return AiToolRegistration.of(TcAiApprovalPort.FLOW_TOOL, call -> TcAiContextTools.flows(call, equipment, flows, approvals));
+        return AiToolRegistration.of(TcAiPublicTool.FLOWS.id(), contract(TcAiPublicTool.FLOWS),
+                call -> TcAiContextTools.flows(call, equipment, flows, approvals));
     }
 
     @Bean
     public AiToolRegistration tcAiDemoScenarios(final ObjectProvider<LiveMapSimulatorRunFacade> simulator,
             final UserPort users, final PermissionPort permissions) {
-        return AiToolRegistration.of("tc.demo.scenarios", call -> TcAiContextTools.demo(call, simulator.getIfAvailable(), users, permissions));
+        return registered(TcAiPublicTool.DEMO, call -> TcAiContextTools.demo(call, simulator.getIfAvailable(), users, permissions));
+    }
+
+    @Bean
+    public AiDocumentScopeRegistration tcAiUserDocuments() {
+        return document(TcAiDocumentScope.USER);
+    }
+
+    @Bean
+    public AiDocumentScopeRegistration tcAiAdminDocuments() {
+        return document(TcAiDocumentScope.ADMIN);
     }
 
     @Bean
@@ -94,9 +100,16 @@ public class TcAiToolConfiguration {
         return registered(TcAiPublicTool.REGISTRATION, call -> registration(call, management));
     }
 
+    private static AiToolContract contract(TcAiPublicTool tool) {
+        return new AiToolContract(tool.input(), tool.output(), tool.permissions());
+    }
+
+    private static AiDocumentScopeRegistration document(TcAiDocumentScope scope) {
+        return new AiDocumentScopeRegistration(scope.id(), new AiToolContract(scope.input(), scope.output(), scope.permissions()));
+    }
+
     private AiToolRegistration registered(TcAiPublicTool tool, Function<AiToolCall, AiToolResult> read) {
-        return AiToolRegistration.of(tool.id(), call -> {
-            if (publicApprovals == null) return read.apply(call);
+        return AiToolRegistration.of(tool.id(), contract(tool), call -> {
             String resource = tool.resource(call.subject(), call.arguments());
             if (resource == null) return invalidInput();
             var denied = result(AiToolResult.Status.DENIED, List.of(), List.of());
@@ -112,9 +125,13 @@ public class TcAiToolConfiguration {
     private static AiToolResult project(AiToolResult original, TcAiApprovalPort.PublicAccess grant, TcAiPublicTool tool) {
         var items = new ArrayList<AiToolItem>();
         boolean omitted = false;
+        var fields = grant.visibleFields();
         for (AiToolItem item : original.items()) {
+            if (tool == TcAiPublicTool.MODEL && !TcAiApprovalPort.modelRow(grant.modelVersionKey(), item.ref())) {
+                omitted = true;
+                continue;
+            }
             Map<String, Object> values = new LinkedHashMap<>();
-            var fields = grant.fieldsByRow().getOrDefault(item.ref(), Set.of());
             // 브로커용 본문은 승인받은 자료에서 새로 만들고 레거시 원문을 사용하지 않습니다.
             for (String field : tool.fields()) {
                 Object value = field.equals("entry.occurredAt") && item.time() != null ? item.time().toString()
@@ -180,9 +197,8 @@ public class TcAiToolConfiguration {
         catch (IllegalArgumentException invalid) { return invalidInput(); }
         var facts = reads.readDlq(input.eqp(), input.from(), input.to(), call.deadline());
         var conditions = TcAiToolValues.conditions(call.arguments());
-        var items = facts.items().stream().filter(fact -> publicApprovals == null || fact.publicRef() != null)
-                .map(fact -> TcAiToolValues.timedItem(publicApprovals == null ? fact.ref() : fact.publicRef(),
-                TcAiToolValues.DLQ_TITLE, conditions, TcAiToolValues.dlq(fact), fact.time())).toList();
+        var items = facts.items().stream().filter(fact -> fact.publicRef() != null)
+                .map(fact -> TcAiToolValues.timedItem(fact.publicRef(), TcAiToolValues.DLQ_TITLE, conditions, TcAiToolValues.dlq(fact), fact.time())).toList();
         return beforeDeadline(call, result(AiToolResult.Status.valueOf(facts.status().name()),
                 items, facts.missingFields()));
     }
@@ -194,9 +210,8 @@ public class TcAiToolConfiguration {
         if (input.eqp() == null || input.from() == null) return invalidInput();
         var facts = reads.readCommLogs(input.eqp(), input.from(), input.to(), call.deadline());
         var conditions = TcAiToolValues.conditions(call.arguments());
-        var items = facts.items().stream().filter(fact -> publicApprovals == null || fact.publicRef() != null)
-                .map(fact -> TcAiToolValues.timedItem(publicApprovals == null ? fact.ref() : fact.publicRef(),
-                TcAiToolValues.COMM_LOG_TITLE, conditions, TcAiToolValues.commLog(fact), fact.time())).toList();
+        var items = facts.items().stream().filter(fact -> fact.publicRef() != null)
+                .map(fact -> TcAiToolValues.timedItem(fact.publicRef(), TcAiToolValues.COMM_LOG_TITLE, conditions, TcAiToolValues.commLog(fact), fact.time())).toList();
         var status = AiToolResult.Status.valueOf(facts.status().name());
         var result = status == AiToolResult.Status.PARTIAL
                 ? new AiToolResult(status, items, facts.missingFields(),

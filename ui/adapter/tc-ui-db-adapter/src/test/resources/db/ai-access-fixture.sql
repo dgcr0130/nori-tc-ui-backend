@@ -15,21 +15,19 @@ INSERT INTO public.tc_user_info(user_pk, company, department, user_name, user_id
 VALUES (99000901, '시험', '시험', '열람 사용자', 'p3_reader', 'p3_reader', 'unused', 'p3-reader@example.invalid', clock_timestamp()),
        (99000902, '시험', '시험', '별도 사용자', 'p3_other', 'p3_other', 'unused', 'p3-other@example.invalid', clock_timestamp())
 ON CONFLICT (user_pk) DO UPDATE SET status='ACTIVE';
+-- 99000901은 권한 그룹과 권한 없는 차단 전용 그룹에 함께 속합니다(다중 그룹 차단 우선 시험).
 INSERT INTO public.tc_user_group(group_id, group_code, group_name)
-VALUES (99000901, 'P3_READERS', '독립 검증 그룹') ON CONFLICT (group_id) DO UPDATE SET is_active=true;
+VALUES (99000901, 'P3_READERS', '독립 검증 그룹'), (99000902, 'P3_BLOCKERS', '독립 검증 차단 그룹')
+ON CONFLICT (group_id) DO UPDATE SET is_active=true;
 INSERT INTO public.tc_user_group_member(user_pk, group_id)
-VALUES (99000901, 99000901), (99000902, 99000901) ON CONFLICT DO NOTHING;
+VALUES (99000901, 99000901), (99000901, 99000902), (99000902, 99000901) ON CONFLICT DO NOTHING;
 INSERT INTO public.tc_ui_permission(perm_code, perm_name, resource_type, resource)
 VALUES ('EQP_READ','설비 읽기','API','/api/eqp'), ('MODEL_READ','모델 읽기','API','/api/model'),
+       ('COMM_LOG_READ','통신 기록 읽기','API','/api/comm-log'),
        ('AI_DOC_READ','문서 읽기','API','/api/ai'), ('AI_ADMIN_DOC_READ','관리 문서 읽기','API','/api/ai')
 ON CONFLICT (perm_code) DO UPDATE SET is_active=true;
 INSERT INTO public.tc_user_group_permission(group_id, perm_id)
 SELECT 99000901, perm_id FROM public.tc_ui_permission
-WHERE perm_code IN ('EQP_READ','MODEL_READ','AI_DOC_READ','AI_ADMIN_DOC_READ') ON CONFLICT DO NOTHING;
-INSERT INTO public.tc_ai_public_scope(user_pk, tool_id, resource_id)
-VALUES (99000901, 'tc.model.flows', 'P3_TEST_EQP') ON CONFLICT DO NOTHING;
-INSERT INTO public.tc_ai_public_scope(user_pk, tool_id, resource_id, row_id, field_id)
-SELECT 99000901, 'tc.model.flows', 'P3_TEST_EQP', 'P3_TEST_EQP:model:99000901:flow:' || flow.id, field.name
-FROM (VALUES (99000901), (99000902)) flow(id)
-CROSS JOIN (VALUES (''), ('identity.workflowName'), ('identity.messageName')) field(name)
-ON CONFLICT DO NOTHING;
+WHERE perm_code IN ('EQP_READ','MODEL_READ','COMM_LOG_READ','AI_DOC_READ','AI_ADMIN_DOC_READ') ON CONFLICT DO NOTHING;
+-- 필드 차단 규칙은 0행에서 시작합니다(설계 4.7).
+DELETE FROM public.tc_ai_field_block;

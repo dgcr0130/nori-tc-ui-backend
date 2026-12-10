@@ -1,7 +1,9 @@
 package com.nori.tc.ui.adapters.web.ai;
 
 import com.nori.ai.integration.api.AiRequestIdentity;
-import com.nori.ai.integration.config.AiIntegrationProperties;
+import com.nori.ai.integration.api.AiToolContract;
+import com.nori.ai.integration.api.AiToolRegistration;
+import com.nori.ai.integration.config.AiContractCatalog;
 import com.nori.ai.integration.security.AiIdentityService;
 import com.nori.tc.ui.core.port.db.*;
 import com.nori.tc.ui.core.properties.UiAuthProperties;
@@ -109,13 +111,17 @@ class TcAiIdentityResolverTest {
     }
 
     private void assertAuthUnavailable() {
-        var config = mock(AiIntegrationProperties.class);
-        when(config.permissionCodes()).thenReturn(List.of("EQP_READ"));
-        var identity = new AiIdentityService(resolver, config);
+        var identity = new AiIdentityService(resolver, catalog());
         var failure = assertThrows(AiIdentityService.Failure.class, () -> identity.current(request("fixture-session")));
         assertEquals(503, failure.status());
         assertEquals("AUTH_UNAVAILABLE", failure.code());
         assertFalse(failure.getMessage().contains("fixture-session"));
+    }
+
+    private static AiContractCatalog catalog() {
+        var tool = AiToolRegistration.of("tc.eqp.getConnectionState",
+                new AiToolContract("eqp:string", "eqpId:string", Set.of("EQP_READ")), call -> null);
+        return new AiContractCatalog("TC", "AI_REVIEW", List.of(tool), List.of());
     }
 
     private void active(long key) {
@@ -135,9 +141,7 @@ class TcAiIdentityResolverTest {
 
     private void assertAnonymous(MockHttpServletRequest request) {
         assertEquals(new AiRequestIdentity(false, null, Set.of()), resolver.resolve(request));
-        var config = mock(AiIntegrationProperties.class);
-        when(config.permissionCodes()).thenReturn(List.of("EQP_READ"));
-        var failure = assertThrows(AiIdentityService.Failure.class, () -> new AiIdentityService(resolver, config).current(request));
+        var failure = assertThrows(AiIdentityService.Failure.class, () -> new AiIdentityService(resolver, catalog()).current(request));
         assertEquals(401, failure.status());
         assertEquals("LOGIN_REQUIRED", failure.code());
     }

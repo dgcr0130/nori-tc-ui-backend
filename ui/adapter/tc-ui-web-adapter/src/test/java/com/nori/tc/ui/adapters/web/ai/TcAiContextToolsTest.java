@@ -191,6 +191,29 @@ class TcAiContextToolsTest {
         assertFalse(result.items().getFirst().text().contains("Collect"));
     }
 
+    @Test void demoToolProjectedByContract() {
+        var configuration = new TcAiToolConfiguration(new com.nori.tc.ui.core.ai.TcAiReadService(
+                mock(com.nori.tc.ui.core.ai.TcAiReadPort.class), mock(com.nori.tc.ui.core.ai.TcAiReadPort.RedisReads.class)),
+                new TcAiVisibleApprovals(Set.of(), null));
+        var provider = new org.springframework.beans.factory.support.StaticListableBeanFactory(Map.of("simulator", simulator))
+                .getBeanProvider(LiveMapSimulatorRunFacade.class);
+        var tool = configuration.tcAiDemoScenarios(provider, users, permissions);
+        assertEquals(TcAiPublicTool.DEMO.output(), tool.contract().outputSchema());
+        var call = new AiToolCall("TC", "stage5-fixture", "tc.demo.scenarios", "7", Set.of("LIVE_MAP_DEMO_RUN_READ"),
+                Map.of("eqp", "ETC_001"), List.of(), AT.plusSeconds(60), AT);
+        active(7, Set.of("LIVE_MAP_DEMO_RUN_READ")); when(simulator.getScenarios(null)).thenReturn(List.of());
+        when(simulator.listRuns()).thenReturn(List.of(new SimulatorRunResponse("run-1","EQUIPMENT_ONLY","RUNNING",List.of(new SimulatorRunResponse.SimulatorTargetResponse("ETC_001","RUNNING","SECS",2,0,List.of())),AT.toString(),"seed")));
+        var result = tool.handler().handle(call);
+        assertEquals(AiToolResult.Status.SUCCESS, result.status());
+        var values = result.items().getFirst().values();
+        assertEquals(Set.of("eqpId", "runId", "mode", "runState", "targetState", "scenarioId", "createdAt",
+                "completedCycleCount", "erroredCycleCount", "observation"), values.keySet());
+        assertTrue(TcAiPublicTool.DEMO.fields().containsAll(values.keySet()));
+        assertFalse(values.containsKey("scenarioVersion"));
+        active(7, Set.of());
+        assertEquals(AiToolResult.Status.DENIED, tool.handler().handle(call).status());
+    }
+
     @Test void emptyCatalogAndHistoryAreUnknownAssociationInsteadOfSuccessfulScenario() {
         active(7,Set.of("LIVE_MAP_DEMO_RUN_READ"));when(simulator.getScenarios(null)).thenReturn(List.of());when(simulator.listRuns()).thenReturn(List.of());
         var result=TcAiContextTools.demo(call("tc.demo.scenarios","7",Map.of("eqp","ETC_001")),simulator,users,permissions);

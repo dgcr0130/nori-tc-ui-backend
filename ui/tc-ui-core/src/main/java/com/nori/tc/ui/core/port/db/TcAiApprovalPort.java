@@ -7,13 +7,18 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** 승인 및 로컬 읽기 정책을 동일 TC DB 정본에 연결합니다. */
+/**
+ * 승인 및 로컬 읽기 정책을 동일 TC DB 정본에 연결합니다.
+ * 정책 잠금 시간 초과·기한 경과·DB 오류는 예외로 전파하며, 호출 측 스타터가 이를 UNKNOWN으로 바꿉니다.
+ */
 public interface TcAiApprovalPort {
-    String FLOW_TOOL = "tc.model.flows";
+    String FLOW_TOOL = TcAiPublicTool.FLOWS.id();
     String WORKFLOW_FIELD = "identity.workflowName";
     String MESSAGE_FIELD = "identity.messageName";
-    Set<String> FLOW_FIELDS = Set.of(WORKFLOW_FIELD, MESSAGE_FIELD);
-    Set<String> FLOW_PERMISSIONS = Set.of("EQP_READ", "MODEL_READ");
+    Set<String> FLOW_FIELDS = TcAiPublicTool.FLOWS.fields();
+    Set<String> FLOW_PERMISSIONS = TcAiPublicTool.FLOWS.permissions();
+
+    enum Verdict { ALLOW, DENY }
 
     record Scope(String toolId, String resourceId, String rowId, String fieldId, String contractDigest,
                  Set<String> requiredPermissions) {
@@ -21,8 +26,8 @@ public interface TcAiApprovalPort {
     }
 
     record Boundary(String systemId, String subject, String jobId, String purpose, UUID boundaryId, int attempt,
-                    String registrationRevision, Instant expiresAt, List<Scope> scopes, String inputDigest,
-                    String permissionDigest, Set<String> permissions) {
+                    Instant expiresAt, List<Scope> scopes, String inputDigest, String permissionDigest,
+                    Set<String> permissions) {
         public Boundary {
             scopes = List.copyOf(scopes);
             permissions = Set.copyOf(permissions);
@@ -30,14 +35,18 @@ public interface TcAiApprovalPort {
     }
 
     record QueryUse(UUID decisionId, String systemId, String subject, String jobId, String permissionDigest,
-                    String toolId, String resourceId, String inputDigest, String registrationRevision, Instant expiresAt) {}
+                    String toolId, String resourceId, String inputDigest, String contractDigest, Instant expiresAt) {}
 
-    record Decision(boolean allowed, long revision, UUID id) {}
+    /** {@code verdicts.get(i)}는 {@code scopes.get(i)}의 판정입니다. */
+    record Decision(List<Verdict> verdicts, long revision, UUID id) {
+        public Decision { verdicts = List.copyOf(verdicts); }
+    }
 
     record FlowAccess(long modelVersionKey, Map<Long, Set<String>> fieldsByFlow) {
         public FlowAccess { fieldsByFlow = Map.copyOf(fieldsByFlow); }
     }
 
+    /** 모든 범위가 ALLOW일 때만 승인 원장에 기록합니다. 원장 삽입이 0행이면 {@link IllegalStateException}입니다. */
     Decision approveSend(Boundary boundary);
     Decision checkCurrent(Boundary boundary);
     boolean consumeQuery(QueryUse use);
@@ -45,9 +54,13 @@ public interface TcAiApprovalPort {
     <T> T readFlows(String subject, Set<String> ceiling, String eqpId, Instant expiresAt,
                     Function<FlowAccess, T> read, T denied);
 
-    record PublicAccess(Map<String, Set<String>> fieldsByRow, Set<String> currentPermissions) {
+    /**
+     * 같은 도구의 모든 항목에 같은 가시 필드를 적용합니다.
+     * {@code modelVersionKey}는 MODEL 도구에서만 값이 있고, 투영은 그 버전의 행만 남깁니다.
+     */
+    record PublicAccess(Set<String> visibleFields, Set<String> currentPermissions, Long modelVersionKey) {
         public PublicAccess {
-            fieldsByRow = Map.copyOf(fieldsByRow);
+            visibleFields = Set.copyOf(visibleFields);
             currentPermissions = Set.copyOf(currentPermissions);
         }
     }
@@ -57,5 +70,10 @@ public interface TcAiApprovalPort {
 
     static String flowRow(String eqpId, long version, long flowId) {
         return eqpId + ":model:" + version + ":flow:" + flowId;
+    }
+
+    /** MODEL 도구 항목 참조가 주어진 모델 버전의 행인지 판단합니다. */
+    static boolean modelRow(Long version, String row) {
+        return version != null && (row.equals(version.toString()) || row.startsWith(version + ":"));
     }
 }

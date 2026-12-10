@@ -40,7 +40,7 @@ class TcAiAdmissionOriginPostgresTest {
         var signedB = issuance(PATH, 'a');
         String nonce = UUID.randomUUID().toString();
 
-        assertEquals(11, writes.queryForObject("SELECT max(version::int) FROM public.flyway_schema_history", Integer.class));
+        assertEquals(12, writes.queryForObject("SELECT max(version::int) FROM public.flyway_schema_history", Integer.class));
         assertTrue(first.issue(FIRST_EPOCH, SYSTEM, SUBJECT, nonce, signedA).isEmpty());
         assertTrue(first.find(FIRST_EPOCH, SYSTEM, SUBJECT, signedA.idempotencyKey()).isEmpty());
         assertEquals(1, writes.update("""

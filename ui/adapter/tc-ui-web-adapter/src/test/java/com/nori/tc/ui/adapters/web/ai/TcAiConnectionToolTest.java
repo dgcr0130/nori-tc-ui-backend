@@ -18,19 +18,21 @@ import static org.mockito.Mockito.*;
 class TcAiConnectionToolTest {
     final TcAiReadPort port = mock(TcAiReadPort.class);
     final AiToolRegistration tool = new TcAiToolConfiguration(new TcAiReadService(port,
-            mock(TcAiReadPort.RedisReads.class))).tcAiConnectionState();
+            mock(TcAiReadPort.RedisReads.class)), new TcAiVisibleApprovals(Set.of(), null)).tcAiConnectionState();
     AiToolCall call(Map<String, Object> args, Instant deadline) {
         return new AiToolCall("TC", "fixture", tool.toolId(), "7", Set.of("EQP_READ"), args,
                 List.of(new AiToolCall.Target("EQP", "ETC_001")), deadline, Instant.now());
     }
-    @Test void validConnectionPublicValuesAndTextDoNotDependOnLots() {
+    @Test void validConnectionProjectsOnlyContractFieldsWithoutOtherRuntimeStates() {
         when(port.readConnection("ETC_001")).thenReturn(Optional.of(new EqpRuntimeStateView("REMOTE", "RUN", "OFFLINE", "STARTED")));
         var result = tool.handler().handle(call(Map.of("eqp", "ETC_001"), Instant.now().plusSeconds(10)));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
         assertEquals(List.of(), result.missingFields());
         assertThat(result.items()).singleElement().satisfies(item -> {
-            assertThat(item.text()).contains("ETC_001", "OFFLINE", "관측됨").doesNotContain("currentLot", "workKey", "eqpKey");
-            assertThat(item.values()).containsEntry("eqpId", "ETC_001").doesNotContainKeys("eqpKey", "currentLot");
+            assertEquals("ETC_001", item.ref());
+            assertEquals("승인된 업무 자료", item.text());
+            assertEquals(Map.of("eqpId", "ETC_001", "observationStatus", "관측됨",
+                    "runtimeState", Map.of("connectionState", "OFFLINE")), item.values());
         });
         verify(port).readConnection("ETC_001");
         verifyNoMoreInteractions(port);
@@ -40,8 +42,10 @@ class TcAiConnectionToolTest {
         when(port.readConnection("ETC_001")).thenReturn(Optional.of(new EqpRuntimeStateView(null, null, value, null)));
         var result = tool.handler().handle(call(Map.of("eqp", "ETC_001"), Instant.now().plusSeconds(10)));
         assertEquals(AiToolResult.Status.PARTIAL, result.status());
-        assertEquals(List.of("connectionState"), result.missingFields());
-        assertThat(result.items().getFirst().text()).contains("확인 불가").doesNotContain("OFFLINE");
+        assertEquals(List.of("publicProjection"), result.missingFields());
+        var values = result.items().getFirst().values();
+        assertEquals("확인 불가", values.get("observationStatus"));
+        assertThat(values).doesNotContainKey("controlState");
     }
     @Test void missingEquipmentInputAndExpiredDeadlineRemainDistinctAndDoNotBroadenReads() {
         assertEquals(AiToolResult.Status.EMPTY, tool.handler().handle(call(Map.of("eqp", "MISSING"), Instant.now().plusSeconds(10))).status());

@@ -2,13 +2,18 @@ package com.nori.tc.ui.adapter.db;
 
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
+import com.nori.tc.ui.core.port.db.TcAiDocumentScope;
 import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
 import static com.nori.tc.ui.core.port.db.TcAiApprovalPort.flowRow;
+import static com.nori.tc.ui.core.port.db.TcAiApprovalPort.modelRow;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,30 +53,35 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         }
         return Objects.requireNonNull(transaction.execute(status -> {
             long revision = lockPolicy(boundary.expiresAt());
-            UUID id = UUID.randomUUID();
+            var evaluation = new Evaluation(boundary.subject());
+            var verdicts = evaluation.verdicts(boundary.scopes());
             Long version = null;
-            if (boundary.purpose().equals("QUERY_SEND") && !boundary.scopes().isEmpty()) {
-                var scope = boundary.scopes().getFirst();
-                if (modelBound(scope.toolId()) && scope.rowId() == null) version = model(scope.resourceId());
+            if (boundary.purpose().equals("QUERY_SEND")) {
+                var first = boundary.scopes().getFirst();
+                if (modelBound(first.toolId())) version = evaluation.equipment(first.resourceId()).version();
+                // 소비할 업무 도구의 자원 범위만 질의 승인의 첫 범위가 될 수 있습니다.
+                boolean consumable = first.rowId() == null && TcAiPublicTool.find(first.toolId()) != null
+                        && (!modelBound(first.toolId()) || version != null);
+                if (!consumable) verdicts.set(0, Verdict.DENY);
             }
-            boolean query = boundary.purpose().equals("QUERY_SEND");
-            var queryScope = boundary.scopes().isEmpty() ? null : boundary.scopes().getFirst();
-            if (!allowed(boundary) || query && (queryScope == null || queryScope.rowId() != null
-                    || (modelBound(queryScope.toolId()) ? version == null : TcAiPublicTool.find(queryScope.toolId()) == null))) {
-                return new Decision(false, revision, id);
-            }
+            UUID id = UUID.randomUUID();
+            if (verdicts.stream().anyMatch(verdict -> verdict != Verdict.ALLOW)) return new Decision(verdicts, revision, id);
             int inserted = jdbc.update("""
                     INSERT INTO public.tc_ai_send_approval
-                        (decision_id, system_id, subject, job_id, purpose, boundary_id, attempt, registration_revision,
+                        (decision_id, system_id, subject, job_id, purpose, boundary_id, attempt,
                          expires_at, policy_revision, scopes, input_digest, permission_digest, resource_model_version)
-                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?
+                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?
                     WHERE clock_timestamp() < ?
                     ON CONFLICT (system_id, job_id, purpose, boundary_id, attempt) DO NOTHING
                     """, id, boundary.systemId(), boundary.subject(), boundary.jobId(), boundary.purpose(),
-                    boundary.boundaryId(), boundary.attempt(), boundary.registrationRevision(), sqlTime(boundary.expiresAt()),
+                    boundary.boundaryId(), boundary.attempt(), sqlTime(boundary.expiresAt()),
                     revision, json.writeValueAsString(boundary.scopes()), boundary.inputDigest(), boundary.permissionDigest(),
                     version, sqlTime(boundary.expiresAt()));
-            return new Decision(inserted == 1, revision, id);
+            if (inserted != 1) {
+                throw new IllegalStateException("송신 승인 원장을 기록하지 못했습니다. 같은 경계가 이미 있거나 기한이 지났습니다. job="
+                        + boundary.jobId() + " boundary=" + boundary.boundaryId() + " attempt=" + boundary.attempt());
+            }
+            return new Decision(verdicts, revision, id);
         }));
     }
 
@@ -79,7 +89,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
     public Decision checkCurrent(Boundary boundary) {
         return Objects.requireNonNull(transaction.execute(status -> {
             long revision = lockPolicy(boundary.expiresAt());
-            return new Decision(allowed(boundary) && live(boundary.expiresAt()), revision, UUID.randomUUID());
+            return new Decision(new Evaluation(boundary.subject()).verdicts(boundary.scopes()), revision, UUID.randomUUID());
         }));
     }
 
@@ -93,7 +103,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                     SELECT a.decision_id FROM public.tc_ai_send_approval a
                     WHERE a.decision_id = ? AND a.system_id = ? AND a.subject = ? AND a.job_id = ?
                       AND a.permission_digest = ? AND a.input_digest = ? AND a.purpose = 'QUERY_SEND'
-                      AND a.registration_revision = ?
+                      AND a.scopes->0->>'contractDigest' = ?
                       AND a.scopes->0->>'toolId' = ? AND a.scopes->0->>'resourceId' = ?
                       AND (a.resource_model_version IS NULL OR EXISTS (
                           SELECT 1 FROM public.tc_eqp e
@@ -101,7 +111,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                       AND clock_timestamp() < a.expires_at
                     ON CONFLICT DO NOTHING
                     """, use.decisionId(), use.systemId(), use.subject(), use.jobId(),
-                    use.permissionDigest(), use.inputDigest(), use.registrationRevision(), use.toolId(), use.resourceId(),
+                    use.permissionDigest(), use.inputDigest(), use.contractDigest(), use.toolId(), use.resourceId(),
                     use.resourceId()) == 1;
         }));
     }
@@ -111,25 +121,21 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                            Function<FlowAccess, T> read, T denied) {
         return transaction.execute(status -> {
             lockPolicy(expiresAt);
-            Long user = userPk(subject);
-            if (user == null || !ceiling.containsAll(FLOW_PERMISSIONS) || !current(user).containsAll(FLOW_PERMISSIONS)
-                    || !granted(user, FLOW_TOOL, eqpId, "", "")) return denied;
-            Long version = model(eqpId);
+            var evaluation = new Evaluation(subject);
+            var policy = evaluation.policy;
+            if (!policy.active() || !ceiling.containsAll(FLOW_PERMISSIONS) || !policy.codes().containsAll(FLOW_PERMISSIONS)) {
+                return denied;
+            }
+            Long version = evaluation.equipment(eqpId).version();
             if (version == null || !live(expiresAt)) return denied;
+            var visible = new HashSet<>(FLOW_FIELDS);
+            visible.removeAll(policy.blocked(FLOW_TOOL));
             var flows = new LinkedHashMap<Long, Set<String>>();
-            var ids = jdbc.queryForList("""
-                    SELECT message_flow_key FROM public.tc_model_message_flow
-                    WHERE model_version_key = ? ORDER BY message_flow_key
-                    """, Long.class, version);
-            for (long id : ids) {
-                String row = flowRow(eqpId, version, id);
-                if (!granted(user, FLOW_TOOL, eqpId, row, "")) continue;
-                var fields = jdbc.queryForList("""
-                        SELECT field_id FROM public.tc_ai_public_scope WHERE user_pk = ? AND tool_id = ?
-                        AND resource_id = ? AND row_id = ? AND field_id <> ''
-                        """, String.class, user, FLOW_TOOL, eqpId, row);
-                var visible = fields.stream().filter(FLOW_FIELDS::contains).collect(java.util.stream.Collectors.toUnmodifiableSet());
-                if (!visible.isEmpty()) flows.put(id, visible);
+            if (!visible.isEmpty()) {
+                for (long id : jdbc.queryForList("""
+                        SELECT message_flow_key FROM public.tc_model_message_flow
+                        WHERE model_version_key = ? ORDER BY message_flow_key
+                        """, Long.class, version)) flows.put(id, visible);
             }
             T result = read.apply(new FlowAccess(version, flows));
             return live(expiresAt) ? result : denied;
@@ -141,119 +147,127 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                             Instant expiresAt, Function<PublicAccess, T> read, T denied) {
         return Objects.requireNonNull(transaction.execute(status -> {
             lockPolicy(expiresAt);
-            Long user = userPk(subject);
-            if (user == null || !ceiling.containsAll(tool.permissions()) || !publicResource(user, subject, tool, resource)) {
+            var evaluation = new Evaluation(subject);
+            var policy = evaluation.policy;
+            if (!policy.active() || !ceiling.containsAll(tool.permissions()) || !policy.codes().containsAll(tool.permissions())) {
                 return denied;
             }
-            Set<String> codes = current(user);
-            if (!codes.containsAll(tool.permissions())) return denied;
-            Map<String, Set<String>> rows = new LinkedHashMap<>();
-            jdbc.query("""
-                    SELECT f.row_id, f.field_id FROM public.tc_ai_public_scope f
-                    JOIN public.tc_ai_public_scope r
-                      ON (r.user_pk, r.tool_id, r.resource_id, r.row_id, r.field_id)
-                       = (f.user_pk, f.tool_id, f.resource_id, f.row_id, '')
-                    WHERE f.user_pk = ? AND f.tool_id = ? AND f.resource_id = ?
-                      AND f.row_id <> '' AND f.field_id <> ''
-                    """, result -> {
-                String field = result.getString(2);
-                if (tool.fields().contains(field)) rows.computeIfAbsent(result.getString(1),
-                        key -> new java.util.HashSet<>()).add(field);
-            }, user, tool.id(), resource);
-            if (tool == TcAiPublicTool.MODEL) {
-                Long version = model(resource);
-                if (version == null) return denied;
-                rows.keySet().removeIf(row -> !modelRow(version, row));
+            Long version = null;
+            if (tool == TcAiPublicTool.SELF) {
+                if (!resource.equals("actor:" + subject)) return denied;
+            } else {
+                var equipment = evaluation.equipment(resource);
+                if (!equipment.exists() || tool == TcAiPublicTool.MODEL && equipment.version() == null) return denied;
+                if (tool == TcAiPublicTool.MODEL) version = equipment.version();
             }
-            rows.replaceAll((row, fields) -> Set.copyOf(fields));
-            T result = read.apply(new PublicAccess(rows, codes));
+            var visible = new HashSet<>(tool.fields());
+            visible.removeAll(policy.blocked(tool.id()));
+            T result = read.apply(new PublicAccess(visible, policy.codes(), version));
             return live(expiresAt) ? result : denied;
         }));
-    }
-
-    private boolean allowed(Boundary boundary) {
-        Long user = userPk(boundary.subject());
-        if (user == null || !active(user) || boundary.scopes().isEmpty() || !live(boundary.expiresAt())) return false;
-        Set<String> current = current(user);
-        for (Scope scope : boundary.scopes()) {
-            var tool = TcAiPublicTool.find(scope.toolId());
-            if (!boundary.permissions().containsAll(scope.requiredPermissions()) || !current.containsAll(scope.requiredPermissions())) {
-                return false;
-            }
-            if (FLOW_TOOL.equals(scope.toolId())) {
-                if (!flowAllowed(user, scope)) return false;
-            } else if (tool != null) {
-                if (!tool.permissions().equals(scope.requiredPermissions())
-                        || !publicResource(user, boundary.subject(), tool, scope.resourceId())
-                        || scope.rowId() != null && (tool == TcAiPublicTool.MODEL
-                            && !modelRow(model(scope.resourceId()), scope.rowId())
-                            || !granted(user, tool.id(), scope.resourceId(), scope.rowId(), "")
-                            || scope.fieldId() != null && (!tool.fields().contains(scope.fieldId())
-                                || !granted(user, tool.id(), scope.resourceId(), scope.rowId(), scope.fieldId())))) return false;
-            } else if (!documentAllowed(scope)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean modelBound(String toolId) {
         return FLOW_TOOL.equals(toolId) || TcAiPublicTool.MODEL.id().equals(toolId);
     }
 
-    private static boolean modelRow(Long version, String row) {
-        return version != null && (row.equals(version.toString()) || row.startsWith(version + ":"));
+    /** 한 판정(한 트랜잭션·공유 정책 잠금) 안에서만 쓰는 적재 결과입니다. 판정 간 공유하지 않습니다. */
+    private final class Evaluation {
+        private final String subject;
+        private final Policy policy;
+        private final Map<String, Equipment> equipment = new HashMap<>();
+        private final Map<List<Long>, Boolean> flows = new HashMap<>();
+
+        private Evaluation(String subject) {
+            this.subject = subject;
+            this.policy = policy(subject);
+        }
+
+        private List<Verdict> verdicts(List<Scope> scopes) {
+            var verdicts = new ArrayList<Verdict>(scopes.size());
+            for (Scope scope : scopes) verdicts.add(allowed(scope) ? Verdict.ALLOW : Verdict.DENY);
+            return verdicts;
+        }
+
+        private boolean allowed(Scope scope) {
+            if (!policy.active() || !policy.codes().containsAll(scope.requiredPermissions())) return false;
+            var document = TcAiDocumentScope.find(scope.toolId());
+            if (document != null) {
+                return scope.rowId() == null && scope.fieldId() == null && document.resource().equals(scope.resourceId());
+            }
+            var tool = TcAiPublicTool.find(scope.toolId());
+            if (tool == null) return false;
+            if (scope.fieldId() != null && (!tool.fields().contains(scope.fieldId())
+                    || policy.blocked(tool.id()).contains(scope.fieldId()))) return false;
+            return switch (tool) {
+                case SELF -> scope.resourceId().equals("actor:" + subject)
+                        && (scope.rowId() == null || scope.rowId().equals(scope.resourceId()));
+                case FLOWS -> flowAllowed(scope);
+                case MODEL -> equipment(scope.resourceId()).exists()
+                        && (scope.rowId() == null || modelRow(equipment(scope.resourceId()).version(), scope.rowId()));
+                default -> equipment(scope.resourceId()).exists();
+            };
+        }
+
+        private boolean flowAllowed(Scope scope) {
+            Long version = equipment(scope.resourceId()).version();
+            if (version == null) return false;
+            if (scope.rowId() == null) return scope.fieldId() == null;
+            String prefix = scope.resourceId() + ":model:" + version + ":flow:";
+            if (!scope.rowId().startsWith(prefix)) return false;
+            long flow;
+            try { flow = Long.parseLong(scope.rowId().substring(prefix.length())); }
+            catch (NumberFormatException invalid) { return false; }
+            return flowRow(scope.resourceId(), version, flow).equals(scope.rowId())
+                    && flows.computeIfAbsent(List.of(version, flow), key -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS(SELECT 1 FROM public.tc_model_message_flow
+                                           WHERE model_version_key = ? AND message_flow_key = ?)
+                            """, Boolean.class, version, flow)));
+        }
+
+        private Equipment equipment(String eqpId) {
+            return equipment.computeIfAbsent(eqpId, id -> {
+                List<Long> versions = jdbc.query("SELECT model_version_key FROM public.tc_eqp WHERE eqp_id = ?",
+                        (row, index) -> row.getObject(1, Long.class), id);
+                return versions.isEmpty() ? new Equipment(false, null) : new Equipment(true, versions.getFirst());
+            });
+        }
     }
 
-    private boolean publicResource(long user, String subject, TcAiPublicTool tool, String resource) {
-        boolean exists = tool == TcAiPublicTool.SELF ? resource.equals("actor:" + subject)
-                : Boolean.TRUE.equals(jdbc.queryForObject(
-                        "SELECT EXISTS(SELECT 1 FROM public.tc_eqp WHERE eqp_id = ?)", Boolean.class, resource));
-        return exists && active(user) && granted(user, tool.id(), resource, "", "");
+    private record Equipment(boolean exists, Long version) {}
+
+    private record Policy(boolean active, Set<String> codes, Map<String, Set<String>> blocks) {
+        private static final Policy INACTIVE = new Policy(false, Set.of(), Map.of());
+
+        private Set<String> blocked(String toolId) { return blocks.getOrDefault(toolId, Set.of()); }
     }
 
-    private boolean flowAllowed(long user, Scope scope) {
-        if (!FLOW_PERMISSIONS.equals(scope.requiredPermissions()) || !granted(user, FLOW_TOOL, scope.resourceId(), "", "")) return false;
-        Long version = model(scope.resourceId());
-        if (version == null) return false;
-        if (scope.rowId() == null) return scope.fieldId() == null;
-        String prefix = scope.resourceId() + ":model:" + version + ":flow:";
-        if (!scope.rowId().startsWith(prefix) || !granted(user, FLOW_TOOL, scope.resourceId(), scope.rowId(), "")) return false;
-        long flow;
-        try { flow = Long.parseLong(scope.rowId().substring(prefix.length())); }
-        catch (NumberFormatException invalid) { return false; }
-        if (!flowRow(scope.resourceId(), version, flow).equals(scope.rowId()) || !Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM public.tc_model_message_flow WHERE model_version_key = ? AND message_flow_key = ?)
-                """, Boolean.class, version, flow))) return false;
-        return scope.fieldId() == null || FLOW_FIELDS.contains(scope.fieldId())
-                && granted(user, FLOW_TOOL, scope.resourceId(), scope.rowId(), scope.fieldId());
-    }
-
-    private static boolean documentAllowed(Scope scope) {
-        if (scope.rowId() != null || scope.fieldId() != null) return false;
-        return switch (scope.toolId()) {
-            case "document.user" -> scope.resourceId().equals("user") && scope.requiredPermissions().equals(Set.of("AI_DOC_READ"));
-            case "document.admin" -> scope.resourceId().equals("admin")
-                    && scope.requiredPermissions().equals(Set.of("AI_DOC_READ", "AI_ADMIN_DOC_READ"));
-            default -> false;
-        };
-    }
-
-    private Set<String> current(long user) {
-        if (!active(user)) return Set.of();
-        Set<String> existing = permissions.findPermissionCodesByUserPk(user);
+    private Policy policy(String subject) {
+        Long user = userPk(subject);
+        if (user == null || users.findByUserPk(user).filter(account -> account.status() == UiUserStatus.ACTIVE).isEmpty()) {
+            return Policy.INACTIVE;
+        }
+        var groups = new HashSet<Long>();
+        var codes = new HashSet<String>();
+        jdbc.query("""
+                SELECT m.group_id, p.perm_code
+                  FROM public.tc_user_group_member m
+                  JOIN public.tc_user_group g ON g.group_id = m.group_id AND g.is_active
+                  LEFT JOIN public.tc_user_group_permission gp ON gp.group_id = g.group_id
+                  LEFT JOIN public.tc_ui_permission p ON p.perm_id = gp.perm_id AND p.is_active
+                 WHERE m.user_pk = ?
+                """, row -> {
+            groups.add(row.getLong(1));
+            String code = row.getString(2);
+            if (code != null) codes.add(code);
+        }, user);
         // 기존 포트 경로와 활성 그룹으로부터 온 코드의 교집합만 보호 자료에 사용합니다.
-        return jdbc.queryForList("""
-                SELECT DISTINCT p.perm_code FROM public.tc_user_group_member m
-                JOIN public.tc_user_group g ON g.group_id = m.group_id AND g.is_active
-                JOIN public.tc_user_group_permission gp ON gp.group_id = g.group_id
-                JOIN public.tc_ui_permission p ON p.perm_id = gp.perm_id AND p.is_active
-                WHERE m.user_pk = ?
-                """, String.class, user).stream().filter(existing::contains).collect(java.util.stream.Collectors.toUnmodifiableSet());
-    }
-
-    private boolean active(long user) {
-        return users.findByUserPk(user).filter(account -> account.status() == UiUserStatus.ACTIVE).isPresent();
+        codes.retainAll(permissions.findPermissionCodesByUserPk(user));
+        var blocks = new HashMap<String, Set<String>>();
+        jdbc.query("SELECT tool_id, field_id FROM public.tc_ai_field_block WHERE group_id = ANY(?)",
+                statement -> statement.setArray(1, statement.getConnection().createArrayOf("bigint", groups.toArray())),
+                row -> { blocks.computeIfAbsent(row.getString(1), key -> new HashSet<>()).add(row.getString(2)); });
+        return new Policy(true, Set.copyOf(codes), blocks);
     }
 
     private long lockPolicy(Instant expiresAt) {
@@ -261,18 +275,6 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         long milliseconds = Math.clamp(java.time.Duration.between(Instant.now(), expiresAt).toMillis(), 1, 5_000);
         jdbc.queryForObject("SELECT set_config('lock_timeout', ?, true)", String.class, milliseconds + "ms");
         return Objects.requireNonNull(jdbc.queryForObject("SELECT public.tc_ai_lock_policy()", Long.class));
-    }
-
-    private Long model(String eqpId) {
-        return jdbc.queryForList("SELECT model_version_key FROM public.tc_eqp WHERE eqp_id = ?", Long.class, eqpId)
-                .stream().findFirst().orElse(null);
-    }
-
-    private boolean granted(long user, String tool, String resource, String row, String field) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM public.tc_ai_public_scope
-                    WHERE user_pk = ? AND tool_id = ? AND resource_id = ? AND row_id = ? AND field_id = ?)
-                """, Boolean.class, user, tool, resource, row, field));
     }
 
     private static Long userPk(String subject) {
