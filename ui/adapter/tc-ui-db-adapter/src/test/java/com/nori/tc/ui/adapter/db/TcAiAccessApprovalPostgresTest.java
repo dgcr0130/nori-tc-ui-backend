@@ -164,6 +164,66 @@ class TcAiAccessApprovalPostgresTest {
                 store.checkCurrent(boundary("RESULT_READ", missing, model, flow)).verdicts());
     }
 
+    @Test void modelResourceWithoutCurrentVersionIsDeniedForEveryPurpose() {
+        var tool = TcAiPublicTool.MODEL;
+        var resource = scope(tool, EQP, null, null);
+        var field = scope(tool, EQP, null, "modelName");
+        var row = scope(tool, EQP, MODEL_ROW, "row.secsMsgName");
+        var connection = scope(TcAiPublicTool.CONNECTION, EQP, null, null);
+        var reviewResource = new Scope(tool.id(), EQP, null, null, DIGEST, Set.of("MODEL_READ", "AI_REVIEW"));
+        writes.update("""
+                INSERT INTO tc_ui_permission(perm_code, perm_name, resource_type, resource)
+                VALUES ('AI_REVIEW', 'AI 답변 검토', 'API', '/api/ai/permission-codes/AI_REVIEW')
+                ON CONFLICT (perm_code) DO UPDATE SET is_active = true
+                """);
+        // V12에서 금지되는 연결 해제를 재현할 수 있도록 격리 시험 DB에서만 제약을 잠시 완화합니다.
+        writes.execute("ALTER TABLE public.tc_eqp ALTER COLUMN model_version_key DROP NOT NULL");
+        try {
+            writes.update("""
+                    INSERT INTO tc_user_group_permission(group_id, perm_id)
+                    SELECT ?, perm_id FROM tc_ui_permission WHERE perm_code = 'AI_REVIEW'
+                    ON CONFLICT DO NOTHING
+                    """, READERS);
+
+            var initialQuery = boundary("QUERY_SEND", resource, row);
+            var approval = store.approveSend(initialQuery);
+            assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW), approval.verdicts());
+            assertEquals(VERSION, writes.queryForObject("""
+                    SELECT resource_model_version FROM tc_ai_send_approval WHERE decision_id = ?
+                    """, Long.class, approval.id()));
+            assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW, Verdict.ALLOW, Verdict.ALLOW),
+                    store.checkCurrent(boundary("RESULT_READ", resource, connection, field, row)).verdicts());
+            assertEquals(List.of(Verdict.ALLOW), store.checkCurrent(boundary("REVIEW_READ", reviewResource)).verdicts());
+            assertEquals(VERSION, store.readPublic(SUBJECT, PERMISSIONS, tool, EQP, end(), PublicAccess::modelVersionKey, -1L));
+
+            writes.update("UPDATE tc_eqp SET model_version_key = NULL WHERE eqp_id = ?", EQP);
+            var query = boundary("QUERY_SEND", resource, row);
+            var model = boundary("MODEL_SEND", resource);
+            assertAll(
+                    () -> assertEquals(List.of(Verdict.DENY, Verdict.DENY), store.approveSend(query).verdicts(), "QUERY_SEND"),
+                    () -> assertEquals(List.of(Verdict.DENY), store.approveSend(model).verdicts(), "MODEL_SEND"),
+                    () -> assertEquals(List.of(Verdict.DENY, Verdict.ALLOW, Verdict.DENY, Verdict.DENY),
+                            store.checkCurrent(boundary("RESULT_READ", resource, connection, field, row)).verdicts(), "RESULT_READ"),
+                    () -> assertEquals(List.of(Verdict.DENY),
+                            store.checkCurrent(boundary("REVIEW_READ", reviewResource)).verdicts(), "REVIEW_READ"),
+                    () -> assertEquals(0L, writes.queryForObject("""
+                            SELECT count(*) FROM tc_ai_send_approval WHERE boundary_id IN (?, ?)
+                            """, Long.class, query.boundaryId(), model.boundaryId()), "연결 해제 후 송신 승인 원장"),
+                    () -> assertFalse(store.consumeQuery(new QueryUse(approval.id(), "TC", SUBJECT, initialQuery.jobId(),
+                            DIGEST, tool.id(), EQP, DIGEST, DIGEST, end())), "연결 해제 후 기존 질의 승인 소비"),
+                    () -> assertEquals(-1L,
+                            store.readPublic(SUBJECT, PERMISSIONS, tool, EQP, end(), PublicAccess::modelVersionKey, -1L),
+                            "연결 해제 후 공개 조회"));
+        } finally {
+            writes.update("UPDATE tc_eqp SET model_version_key = ? WHERE eqp_id = ?", VERSION, EQP);
+            writes.execute("ALTER TABLE public.tc_eqp ALTER COLUMN model_version_key SET NOT NULL");
+            writes.update("""
+                    DELETE FROM tc_user_group_permission WHERE group_id = ?
+                       AND perm_id = (SELECT perm_id FROM tc_ui_permission WHERE perm_code = 'AI_REVIEW')
+                    """, READERS);
+        }
+    }
+
     @Test void verdictsArePerScopeInRequestOrder() {
         var allowed = scope(TcAiPublicTool.CONNECTION, EQP, EQP, "eqpId");
         var missing = scope(TcAiPublicTool.CONNECTION, "P3_MISSING_EQP", null, null);

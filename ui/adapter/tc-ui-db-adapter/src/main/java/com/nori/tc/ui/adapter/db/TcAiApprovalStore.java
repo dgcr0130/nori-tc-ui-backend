@@ -203,8 +203,10 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 case SELF -> scope.resourceId().equals("actor:" + subject)
                         && (scope.rowId() == null || scope.rowId().equals(scope.resourceId()));
                 case FLOWS -> flowAllowed(scope);
-                case MODEL -> equipment(scope.resourceId()).exists()
-                        && (scope.rowId() == null || modelRow(equipment(scope.resourceId()).version(), scope.rowId()));
+                case MODEL -> {
+                    Long version = equipment(scope.resourceId()).version();
+                    yield version != null && (scope.rowId() == null || modelRow(version, scope.rowId()));
+                }
                 default -> equipment(scope.resourceId()).exists();
             };
         }
