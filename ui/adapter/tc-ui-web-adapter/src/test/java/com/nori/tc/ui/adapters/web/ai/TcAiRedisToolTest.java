@@ -60,13 +60,23 @@ class TcAiRedisToolTest {
         assertEquals(FROM, second.time());
         assertEquals(Map.of("source", "business", "entry", Map.of("occurredAt", FROM.toString())), second.values());
         assertThat(JSON.writeValueAsString(result.items())).doesNotContain("g-key", "b-key", "UI_BACKEND", "S3F17", "값", "dlqId");
+        var gatewayText = TcAiToolValues.timedItem(gateway.publicRef(), TcAiToolValues.DLQ_TITLE, Map.of(),
+                TcAiToolValues.dlq(gateway), FROM).text();
+        assertThat(gatewayText.lines().toList()).contains(
+                "내용 > 추적 ID(traceId): 미등록", "내용 > 소켓 유형(socketType): 미등록",
+                "내용 > 실패 사유 메시지(reasonMessage): 미등록", "내용 > 원문 참조 키(payloadRefKey): 미등록",
+                "내용 > 보존 시간 초(ttlSeconds): 미등록");
+        var businessText = TcAiToolValues.timedItem(business.publicRef(), TcAiToolValues.DLQ_TITLE, Map.of(),
+                TcAiToolValues.dlq(business), FROM).text();
+        assertThat(businessText.lines().toList()).contains("내용 > Kafka 토픽(topic): 미등록", "내용 > 태그(tags): 미등록");
         assertEquals(200, envelope("tc.dlq.list", result).http());
     }
 
     @Test
     void communicationProjectsOnlyRowsWithPublicIdentityAndKeepsUnverifiedPeriodEvenWhenEmpty() {
-        when(redis.readCommLogs(eq(Source.GATEWAY), anyString(), any(), any(), any())).thenReturn(List.of(
-                new CommLogFact(Source.GATEWAY, "tc:gateway:comm-log:EQP", 0, FROM.toEpochMilli(), null, "S3F17", "comm:gateway:fixture")));
+        var gatewayLog = new CommLogFact(Source.GATEWAY, "tc:gateway:comm-log:EQP", 0,
+                FROM.toEpochMilli(), null, "S3F17", "comm:gateway:fixture");
+        when(redis.readCommLogs(eq(Source.GATEWAY), anyString(), any(), any(), any())).thenReturn(List.of(gatewayLog));
         when(redis.readCommLogs(eq(Source.BUSINESS), anyString(), any(), any(), any())).thenReturn(List.of(
                 new CommLogFact(Source.BUSINESS, "tc:business:comm-log:EQP", 0, FROM.toEpochMilli(), "RECV", "S6F11")));
         var result = logs(period());
@@ -76,6 +86,20 @@ class TcAiRedisToolTest {
             assertEquals(APPROVED, item.text());
             assertEquals(Map.of("occurredAt", "2026-11-23T00:00:00Z", "messageName", "S3F17"), item.values());
         });
+        var item = TcAiToolValues.timedItem(gatewayLog.publicRef(), TcAiToolValues.COMM_LOG_TITLE,
+                TcAiToolValues.conditions(period()), TcAiToolValues.commLog(gatewayLog), FROM);
+        assertEquals(FROM, item.time());
+        assertEquals(String.join("\n",
+                "[통신 로그]",
+                "조회 조건 > 설비(eqp): EQP",
+                "조회 조건 > 시작 시각(from): 2026-11-23T00:00:00Z",
+                "조회 조건 > 종료 시각(to): 2026-11-23T00:00:10Z",
+                "출처(source): gateway",
+                "발생 시각(occurredAt): 2026-11-23T00:00:00Z",
+                "송수신 방향(direction): 미등록",
+                "메시지 이름(messageName): S3F17"), item.text());
+        assertEquals("{\"source\":\"gateway\",\"occurredAt\":\"2026-11-23T00:00:00Z\",\"direction\":null,\"messageName\":\"S3F17\"}",
+                JSON.writeValueAsString(item.values()));
         assertEquals(List.of(AiToolResult.Warning.RETENTION_UNVERIFIED), result.warnings());
         assertEquals(List.of(new AiToolResult.TimeRange(FROM, TO)), result.retentionMeta().unverifiedRanges());
         assertEquals(200, envelope("tc.commLogs.search", result).http());

@@ -31,7 +31,9 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,8 +41,9 @@ import java.util.Set;
 
 /**
  * 원천 null과 필드 자료형을 보존하며 JSON 값과 RFC3339 UTC 시각으로 옮깁니다.
- * text는 Gateway가 질문의 식별자·명사를 대조하고 줄 단위로 인용하는 본문이므로 "[제목]" 한 줄, 조회 조건,
- * 필드마다 "한국어 이름표(키): 값" 한 줄, 배열 원소는 원소마다 한 줄로 만듭니다.
+ * text는 "[제목]", 조회 조건, 이름표와 값으로 구성합니다. null, 빈 목록, 빈 맵은 각각
+ * "미등록", "0건", "비어 있음"으로 쓰고, 빈 문자열과 글자·숫자가 없는 문자열은 따로 표시합니다.
+ * 단순 목록은 개수와 값을 한 줄에 쓰고, 맵 목록은 공통 값과 열 이름을 한 번씩 쓴 뒤 원소별 값과 하위 필드를 씁니다.
  */
 final class TcAiToolValues {
     static final String SNAPSHOT_TITLE = "설비 운영 스냅샷";
@@ -48,6 +51,8 @@ final class TcAiToolValues {
     static final String MODEL_TITLE = "모델 정의";
     static final String DLQ_TITLE = "DLQ 데드레터 큐 목록 항목";
     static final String COMM_LOG_TITLE = "통신 로그";
+    static final String PARAMETER_TITLE = "설비 파라미터";
+    static final String PARAMETER_VERSION_TITLE = "설비 파라미터 버전";
     private static final Map<String, String> DETAIL_TITLES = Map.of(
             "model-parameter", "모델 파라미터",
             "secs-message", "SECS 메시지 정의",
@@ -55,7 +60,6 @@ final class TcAiToolValues {
             "mes-message", "MES 메시지 정의");
     private static final List<String> CONDITION_KEYS = List.of("eqp", "from", "to");
     private static final String CONDITIONS = "조회 조건";
-    private static final String NONE = "없음";
     private static final int REGISTRATION_TEXT_LIMIT = 4000;
     private static final Set<String> SECRET_REGISTRATION_PARAMETER_NAMES = Set.of("password", "api_token", "private_key");
     /** 키가 원천 자료에서 정해지는 맵이라 이름표 대신 원래 키를 씁니다. */
@@ -121,10 +125,10 @@ final class TcAiToolValues {
             Map.entry("lotStatus", "LOT 상태"), Map.entry("currentLot", "현재 LOT"),
             Map.entry("controlState", "제어 상태"), Map.entry("eqpState", "설비 상태"),
             Map.entry("connectionState", "연결 상태"), Map.entry("desiredState", "연결 의도"),
-            Map.entry("deviceId", "장치 ID"), Map.entry("t3Timeout", "T3 타임아웃"),
-            Map.entry("t5Timeout", "T5 타임아웃"), Map.entry("t6Timeout", "T6 타임아웃"),
-            Map.entry("t7Timeout", "T7 타임아웃"), Map.entry("t8Timeout", "T8 타임아웃"),
-            Map.entry("linkTestEnabled", "링크 테스트 사용 여부"), Map.entry("linkTestInterval", "링크 테스트 간격"),
+            Map.entry("deviceId", "장치 ID"), Map.entry("t3Timeout", "T3 타임아웃 초"),
+            Map.entry("t5Timeout", "T5 타임아웃 초"), Map.entry("t6Timeout", "T6 타임아웃 초"),
+            Map.entry("t7Timeout", "T7 타임아웃 초"), Map.entry("t8Timeout", "T8 타임아웃 초"),
+            Map.entry("linkTestEnabled", "링크 테스트 사용 여부"), Map.entry("linkTestInterval", "링크 테스트 간격 초"),
             Map.entry("maxMsgBytes", "최대 메시지 바이트"), Map.entry("socketProtocolType", "소켓 프로토콜 유형"),
             Map.entry("charset", "문자 인코딩"), Map.entry("heartbeatEnabled", "하트비트 사용 여부"),
             Map.entry("heartbeatInterval", "하트비트 간격"), Map.entry("readTimeout", "읽기 타임아웃"),
@@ -135,6 +139,7 @@ final class TcAiToolValues {
             Map.entry("enabledPollGroups", "활성 폴링 그룹"), Map.entry("version", "버전"),
             Map.entry("logLevel", "로그 레벨"), Map.entry("logRetentionDays", "로그 보관 일수"), Map.entry("logPath", "로그 경로"),
             Map.entry("eqpParamKey", "설비 파라미터 키"), Map.entry("paramVersion", "버전"),
+            Map.entry("currentlyApplied", "현재 적용 여부"),
             Map.entry("eqpParamVersionKey", "설비 파라미터 버전 키"), Map.entry("versionDescription", "설명"),
             Map.entry("eqpPortStatusKey", "설비 포트 키"), Map.entry("portId", "포트 ID"),
             Map.entry("portType", "포트 유형"), Map.entry("portState", "포트 상태"),
@@ -163,10 +168,11 @@ final class TcAiToolValues {
         if (snapshot.socket() != null) registrationSection(items, eqp + ":socket", "SOCKET 통신 설정", conditions, socket(snapshot.socket()));
         if (snapshot.plc() != null) registrationSection(items, eqp + ":plc", "PLC 통신 설정", conditions, plc(snapshot.plc()));
         if (snapshot.logPolicy() != null) registrationSection(items, eqp + ":log-policy", "로그 정책", conditions, logPolicy(snapshot.logPolicy()));
+        String appliedParamVersion = snapshot.eqp().appliedParamVersion();
         for (var row : snapshot.params()) registrationSection(items, eqp + ":parameter:" + row.eqpParamKey(),
-                "설비 파라미터", conditions, parameter(row));
+                PARAMETER_TITLE, conditions, withAppliedState(parameter(row), appliedParamVersion));
         for (var row : snapshot.paramVersionMetas()) registrationSection(items, eqp + ":parameter-version:" + row.eqpParamVersionKey(),
-                "설비 파라미터 버전", conditions, parameterVersion(row));
+                PARAMETER_VERSION_TITLE, conditions, withAppliedState(parameterVersion(row), appliedParamVersion));
         for (var row : snapshot.portStatuses()) registrationSection(items, eqp + ":port:" + row.eqpPortStatusKey(),
                 "설비 포트", conditions, port(row));
         if (snapshot.gatewayJar() != null) registrationSection(items, eqp + ":gateway-jar", "Gateway JAR 등록 정보", conditions, gatewayJar(snapshot.gatewayJar()));
@@ -174,8 +180,29 @@ final class TcAiToolValues {
         return List.copyOf(items);
     }
 
+    /** 업무 서버는 설비 적용 버전이 지정된 경우에만 같은 버전의 파라미터를 적용합니다. */
+    static String appliedState(final String rowParamVersion, final String eqpAppliedParamVersion) {
+        if (eqpAppliedParamVersion == null || eqpAppliedParamVersion.isBlank()) {
+            return "미적용(설비 적용 파라미터 버전 없음)";
+        }
+        return eqpAppliedParamVersion.equals(rowParamVersion) ? "적용 중" : "미적용";
+    }
+
+    static Map<String, Object> withAppliedState(final Map<String, Object> rowValues, final String eqpAppliedParamVersion) {
+        if (!rowValues.containsKey("paramVersion")) throw new IllegalStateException("파라미터 행에 paramVersion 키가 없습니다.");
+        if (rowValues.containsKey("currentlyApplied")) throw new IllegalStateException("파라미터 행에 currentlyApplied 키가 이미 있습니다.");
+        Map<String, Object> values = new LinkedHashMap<>();
+        rowValues.forEach((key, value) -> {
+            values.put(key, value);
+            if ("paramVersion".equals(key)) {
+                values.put("currentlyApplied", appliedState((String) value, eqpAppliedParamVersion));
+            }
+        });
+        return values;
+    }
+
     /** 구획·행을 먼저 나누고, 한 필드도 상한을 넘으면 이름표를 반복해 원문을 모두 보존합니다. */
-    private static void registrationSection(final List<AiToolItem> items, final String ref, final String title,
+    static void registrationSection(final List<AiToolItem> items, final String ref, final String title,
                                             final Map<String, Object> conditions, final Map<String, Object> values) {
         String header = text(title, conditions, Map.of());
         int lineCapacity = REGISTRATION_TEXT_LIMIT - header.codePointCount(0, header.length()) - 1;
@@ -354,6 +381,7 @@ final class TcAiToolValues {
         return String.join("\n", lines);
     }
 
+    /** 채워진 맵과 목록은 하위 구조로, 그 밖의 값은 이름표와 함께 한 줄로 씁니다. */
     private static void fields(final String prefix, final Map<?, ?> values, final boolean rawKeys,
                                final List<String> lines) {
         values.forEach((rawKey, value) -> {
@@ -363,36 +391,80 @@ final class TcAiToolValues {
             switch (value) {
                 case Map<?, ?> child when !child.isEmpty() ->
                         fields(prefix + label + " > ", child, RAW_KEY_MAP.equals(key), lines);
-                case List<?> list when !list.isEmpty() -> {
-                    for (int index = 0; index < list.size(); index++) {
-                        element(prefix + label + " " + (index + 1), list.get(index), lines);
-                    }
-                }
-                case Map<?, ?> ignored -> lines.add(prefix + name + ": " + NONE);
-                case List<?> ignored -> lines.add(prefix + name + ": " + NONE);
+                case List<?> list when !list.isEmpty() -> listFields(prefix, key, label, name, list, lines);
                 case null, default -> lines.add(prefix + name + ": " + scalar(value));
             }
         });
     }
 
-    /**
-     * 배열 원소는 text 4000자 상한 안에 JSON 때보다 적지 않은 원소를 담도록 값 필드를 "이름표 값" 쉼표 목록 한 줄로 잇고,
-     * 원소 안의 비어 있지 않은 객체·배열만 "이름표 N > " 아래 줄로 씁니다.
-     */
-    private static void element(final String head, final Object value, final List<String> lines) {
-        if (!(value instanceof Map<?, ?> element)) {
-            lines.add(head + ": " + scalar(value));
+    private static void listFields(final String prefix, final String key, final String label, final String name,
+                                   final List<?> list, final List<String> lines) {
+        if (list.getFirst() instanceof Map<?, ?>) {
+            List<Map<?, ?>> rows = new ArrayList<>();
+            for (Object value : list) {
+                if (!(value instanceof Map<?, ?> row)) throw invalidList(key);
+                rows.add(row);
+            }
+            lines.add(prefix + name + ": " + rows.size() + "건");
+            mapRows(prefix + label, rows, lines);
             return;
         }
-        List<String> facts = new ArrayList<>();
-        Map<Object, Object> nested = new LinkedHashMap<>();
-        element.forEach((rawKey, field) -> {
-            String key = (String) rawKey;
-            if (filled(field)) nested.put(key, field);
-            else facts.add(label(key) + " " + (field instanceof Map<?, ?> || field instanceof List<?> ? NONE : scalar(field)));
-        });
-        if (!facts.isEmpty()) lines.add(head + ": " + String.join(", ", facts));
-        fields(head + " > ", nested, false, lines);
+        List<String> cells = new ArrayList<>();
+        for (Object value : list) {
+            if (value instanceof Map<?, ?> || value instanceof List<?>) throw invalidList(key);
+            cells.add(scalar(value));
+        }
+        lines.add(prefix + name + " " + list.size() + "건: " + String.join(", ", cells));
+    }
+
+    private static IllegalStateException invalidList(final String key) {
+        return new IllegalStateException("TC AI 도구 목록의 원소 구조가 지원되지 않습니다: " + key);
+    }
+
+    /** 열은 처음 나온 순서로 쓰며, 어느 행에서든 채워진 하위 구조가 있는 키는 행별로 펼칩니다. */
+    private static void mapRows(final String head, final List<Map<?, ?>> rows, final List<String> lines) {
+        Set<String> columns = new LinkedHashSet<>();
+        Set<String> nestedKeys = new HashSet<>();
+        for (var row : rows) {
+            row.forEach((rawKey, value) -> {
+                String key = (String) rawKey;
+                columns.add(key);
+                if (filled(value)) nestedKeys.add(key);
+            });
+        }
+        columns.removeAll(nestedKeys);
+
+        List<String> common = new ArrayList<>();
+        List<String> remaining = new ArrayList<>();
+        for (String column : columns) {
+            String firstCell = scalar(rows.getFirst().get(column));
+            if (rows.size() >= 2 && rows.stream().allMatch(row ->
+                    row.containsKey(column) && firstCell.equals(scalar(row.get(column))))) {
+                common.add(named(column) + ": " + firstCell);
+            } else {
+                remaining.add(column);
+            }
+        }
+        if (!common.isEmpty()) lines.add(head + " 공통: " + String.join(" | ", common));
+        if (!remaining.isEmpty()) {
+            lines.add(head + " 열: " + String.join(" | ", remaining.stream().map(TcAiToolValues::named).toList()));
+        }
+
+        for (int index = 0; index < rows.size(); index++) {
+            var row = rows.get(index);
+            String rowHead = head + " " + (index + 1);
+            if (!remaining.isEmpty()) {
+                var cells = remaining.stream().map(key -> row.containsKey(key) ? scalar(row.get(key)) : "키 없음").toList();
+                lines.add(rowHead + ": " + String.join(" | ", cells));
+            }
+            if (!nestedKeys.isEmpty()) {
+                Map<Object, Object> nested = new LinkedHashMap<>();
+                row.forEach((key, value) -> {
+                    if (nestedKeys.contains(key)) nested.put(key, value);
+                });
+                fields(rowHead + " > ", nested, false, lines);
+            }
+        }
     }
 
     private static boolean filled(final Object value) {
@@ -409,10 +481,20 @@ final class TcAiToolValues {
         return label;
     }
 
-    /** 원천 문자열의 줄바꿈이 한 줄 한 사실 구조를 깨지 않도록 공백으로 바꿉니다. 원래 값은 values에 남습니다. */
+    /** 필드·조회 조건·목록 칸에서 값의 종류를 구분하고, 문자열의 줄바꿈은 공백으로 바꿉니다. */
     private static String scalar(final Object value) {
-        if (value == null) return NONE;
-        if (value instanceof String text) return text.replaceAll("[\\r\\n\\u0085\\u2028\\u2029]+", " ");
+        if (value == null) return "미등록";
+        if (value instanceof List<?> list && list.isEmpty()) return "0건";
+        if (value instanceof Map<?, ?> map && map.isEmpty()) return "비어 있음";
+        if (value instanceof String text) {
+            String singleLine = text.replaceAll("[\\r\\n\\u0085\\u2028\\u2029]+", " ");
+            if (singleLine.isEmpty()) return "빈 문자열(\"\")";
+            if (singleLine.codePoints().noneMatch(Character::isLetterOrDigit)) {
+                return "글자·숫자 없는 문자열 \"" + singleLine + "\"("
+                        + singleLine.codePointCount(0, singleLine.length()) + "자)";
+            }
+            return singleLine;
+        }
         return String.valueOf(value);
     }
 

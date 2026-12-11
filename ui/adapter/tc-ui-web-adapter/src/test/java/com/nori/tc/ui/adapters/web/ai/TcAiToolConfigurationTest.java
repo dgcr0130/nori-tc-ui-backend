@@ -52,7 +52,9 @@ class TcAiToolConfigurationTest {
     void conflictingLotsProjectOnlyLotStatusAndWorkIdsWithoutNestedLots() {
         var eqp = new UiEqp(1L, "EQP", 2, UiProtocolType.SECS, null, true, 4, null, 5000,
                 3, null, null, null, true, TIME, TIME, null, null);
-        var lots = IntStream.rangeClosed(1, 101).mapToObj(i -> new Lot(i, 9, null, "LOT" + i, null, null, TIME)).toList();
+        var lots = IntStream.rangeClosed(1, 101)
+                .mapToObj(i -> new Lot(i, 9, null, "LOT%03d-TRACKING-%s".formatted(i, "A".repeat(28)), null, null, TIME))
+                .toList();
         var work = new Work(9, 1, null, null, null, "start", TIME, null, null, TIME, TIME, lots);
         when(port.readEquipment("EQP")).thenReturn(Optional.of(new EquipmentFacts(eqp, null, List.of(work))));
         var result = snapshot(Map.of("eqp", "EQP"));
@@ -91,6 +93,127 @@ class TcAiToolConfigurationTest {
         var result = snapshot(Map.of("eqp", "EQP"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
         assertEquals(Map.of("activeWorks", List.of("W1"), "lotStatus", "ACTIVE"), result.items().getFirst().values());
+    }
+
+    @Test
+    void emptyValuesAndLiteralStringsHaveDistinctTextWithoutChangingValues() {
+        var conditions = new LinkedHashMap<String, Object>();
+        conditions.put("eqp", null);
+        conditions.put("from", List.of());
+        conditions.put("to", Map.of());
+        var values = new LinkedHashMap<String, Object>();
+        values.put("currentLot", null);
+        values.put("activeWorks", List.of());
+        values.put("tags", Map.of());
+        values.put("paramName", "");
+        values.put("paramValue", "\\");
+        values.put("description", "{}");
+        values.put("logPath", " ");
+        values.put("charset", "UTF-8");
+        values.put("mesMessage", "첫\r\n\u0085\u2028\u2029둘");
+        values.put("messageName", "😀");
+        values.put("maker", "𐐀");
+        var item = TcAiToolValues.item("fixture", "표기 시험", conditions, values);
+        assertEquals(String.join("\n",
+                "[표기 시험]",
+                "조회 조건 > 설비(eqp): 미등록",
+                "조회 조건 > 시작 시각(from): 0건",
+                "조회 조건 > 종료 시각(to): 비어 있음",
+                "현재 LOT(currentLot): 미등록",
+                "진행 작업(activeWorks): 0건",
+                "태그(tags): 비어 있음",
+                "파라미터 이름(paramName): 빈 문자열(\"\")",
+                "파라미터 값(paramValue): 글자·숫자 없는 문자열 \"\\\"(1자)",
+                "설명(description): 글자·숫자 없는 문자열 \"{}\"(2자)",
+                "로그 경로(logPath): 글자·숫자 없는 문자열 \" \"(1자)",
+                "문자 인코딩(charset): UTF-8",
+                "MES 메시지(mesMessage): 첫 둘",
+                "메시지 이름(messageName): 글자·숫자 없는 문자열 \"😀\"(1자)",
+                "제조사(maker): 𐐀"), item.text());
+        assertEquals(values, item.values());
+    }
+
+    @Test
+    void scalarListsPutCountAndFormattedValuesOnOneLine() {
+        var values = new LinkedHashMap<String, Object>();
+        values.put("permissionCodes", List.of("A", "B", "C"));
+        values.put("enabledPollGroups", Arrays.asList(null, "{}"));
+        assertEquals(String.join("\n",
+                "[표기 시험]",
+                "실효 권한 코드(permissionCodes) 3건: A, B, C",
+                "활성 폴링 그룹(enabledPollGroups) 2건: 미등록, 글자·숫자 없는 문자열 \"{}\"(2자)"),
+                TcAiToolValues.item("fixture", "표기 시험", Map.of(), values).text());
+    }
+
+    @Test
+    void mapListUsesCommonColumnsAndRendersFilledAndEmptyNestedListsByRow() {
+        var lot = new LinkedHashMap<String, Object>();
+        lot.put("carrierId", "C1");
+        lot.put("lotId", "L1");
+        var first = new LinkedHashMap<String, Object>();
+        first.put("workId", "W1");
+        first.put("workState", "RUN");
+        first.put("endTime", null);
+        first.put("lots", List.of(lot));
+        var second = new LinkedHashMap<>(first);
+        second.put("workId", "W2");
+        second.put("endTime", "2026-01-01T00:00:00Z");
+        second.put("lots", List.of());
+        assertEquals(String.join("\n",
+                "[표기 시험]",
+                "진행 작업(activeWorks): 2건",
+                "진행 작업 공통: 작업 상태(workState): RUN",
+                "진행 작업 열: 작업 ID(workId) | 종료 시각(endTime)",
+                "진행 작업 1: W1 | 미등록",
+                "진행 작업 1 > LOT(lots): 1건",
+                "진행 작업 1 > LOT 열: 캐리어 ID(carrierId) | LOT ID(lotId)",
+                "진행 작업 1 > LOT 1: C1 | L1",
+                "진행 작업 2: W2 | 2026-01-01T00:00:00Z",
+                "진행 작업 2 > LOT(lots): 0건"),
+                TcAiToolValues.item("fixture", "표기 시험", Map.of(), Map.of("activeWorks", List.of(first, second))).text());
+    }
+
+    @Test
+    void mapListWithOnlyCommonCellsOmitsColumnHeaderAndRows() {
+        var first = new LinkedHashMap<String, Object>();
+        first.put("workState", "RUN");
+        first.put("endTime", null);
+        first.put("lots", List.of());
+        first.put("tags", Map.of());
+        var second = new LinkedHashMap<>(first);
+        second.put("endTime", "미등록");
+        assertEquals(String.join("\n",
+                "[표기 시험]",
+                "진행 작업(activeWorks): 2건",
+                "진행 작업 공통: 작업 상태(workState): RUN | 종료 시각(endTime): 미등록 | LOT(lots): 0건 | 태그(tags): 비어 있음"),
+                TcAiToolValues.item("fixture", "표기 시험", Map.of(), Map.of("activeWorks", List.of(first, second))).text());
+    }
+
+    @Test
+    void mapListUsesFirstSeenColumnOrderAndDistinguishesMissingKeysFromNulls() {
+        var first = new LinkedHashMap<String, Object>();
+        first.put("workId", "W1");
+        first.put("endTime", null);
+        var second = new LinkedHashMap<String, Object>();
+        second.put("startTime", "2026-01-01T00:00:00Z");
+        second.put("workId", "W2");
+        assertEquals(String.join("\n",
+                "[표기 시험]",
+                "진행 작업(activeWorks): 2건",
+                "진행 작업 열: 작업 ID(workId) | 종료 시각(endTime) | 시작 시각(startTime)",
+                "진행 작업 1: W1 | 미등록 | 키 없음",
+                "진행 작업 2: W2 | 키 없음 | 2026-01-01T00:00:00Z"),
+                TcAiToolValues.item("fixture", "표기 시험", Map.of(), Map.of("activeWorks", List.of(first, second))).text());
+    }
+
+    @Test
+    void mixedAndNestedListElementsAreRejectedWithTheFieldKey() {
+        var row = Map.of("workId", "W1");
+        for (List<?> list : List.of(List.of(row, "W2"), List.of("W2", row), List.of(List.of()), List.of("W2", List.of("W3")))) {
+            var failure = assertThrows(IllegalStateException.class,
+                    () -> TcAiToolValues.item("fixture", "표기 시험", Map.of(), Map.of("activeWorks", list)));
+            assertTrue(failure.getMessage().contains("activeWorks"));
+        }
     }
 
     @Test
@@ -321,11 +444,83 @@ class TcAiToolConfigurationTest {
         });
         assertThat(JSON.writeValueAsString(result.items())).doesNotContain("PHOTO_MODEL", "LINE_BASED", "MODBUS_TCP",
                 "/logs/photo", "GAS_FLOW", "125 sccm", "등록 버전 설명", "LP01", "photo-gateway.jar", "photo-business.jar");
+        var rawLines = TcAiToolValues.registration("PHOTO_001", detail, Map.of("eqp", "PHOTO_001"),
+                        new TcAiReadService.RegistrationLine(TcAiReadService.LineStatus.UNASSIGNED, null))
+                .stream().flatMap(item -> item.text().lines()).toList();
+        assertThat(rawLines).contains(
+                "T3 타임아웃 초(t3Timeout): 45", "T5 타임아웃 초(t5Timeout): 10", "T6 타임아웃 초(t6Timeout): 5",
+                "T7 타임아웃 초(t7Timeout): 10", "T8 타임아웃 초(t8Timeout): 5", "링크 테스트 간격 초(linkTestInterval): 30",
+                "하트비트 간격(heartbeatInterval): 20", "읽기 타임아웃(readTimeout): 31", "쓰기 타임아웃(writeTimeout): 32");
         assertRegistrationEnvelopeKeepsEveryItem(result);
         verify(management).getManageDetail("PHOTO_001");
         verifyNoMoreInteractions(management);
         verify(port, atLeastOnce()).readLine(2);
         verifyNoMoreInteractions(port);
+    }
+
+    @Test
+    void appliedStateUsesExactVersionMatchAndAccountsForMissingEquipmentVersion() {
+        assertEquals("적용 중", TcAiToolValues.appliedState("V1", "V1"));
+        assertEquals("미적용", TcAiToolValues.appliedState("v1", "V1"));
+        assertEquals("미적용", TcAiToolValues.appliedState("V1 ", "V1"));
+        assertEquals("미적용", TcAiToolValues.appliedState(null, "V1"));
+        for (String version : Arrays.asList(null, "", " \t")) {
+            assertEquals("미적용(설비 적용 파라미터 버전 없음)", TcAiToolValues.appliedState("V1", version));
+        }
+    }
+
+    @Test
+    void appliedStateIsInsertedAfterVersionInACopyAndRequiresAnUnannotatedVersionedRow() {
+        var original = new LinkedHashMap<String, Object>();
+        original.put("paramName", "GAS_FLOW");
+        original.put("paramVersion", "V1");
+        original.put("paramValue", null);
+        var row = TcAiToolValues.withAppliedState(original, "V1");
+        assertInstanceOf(LinkedHashMap.class, row);
+        assertNotSame(original, row);
+        assertEquals(List.of("paramName", "paramVersion", "currentlyApplied", "paramValue"), List.copyOf(row.keySet()));
+        assertEquals("적용 중", row.get("currentlyApplied"));
+        assertEquals(List.of("paramName", "paramVersion", "paramValue"), List.copyOf(original.keySet()));
+        var unchanged = new LinkedHashMap<>(row);
+        unchanged.remove("currentlyApplied");
+        assertEquals(original, unchanged);
+        assertTrue(assertThrows(IllegalStateException.class,
+                () -> TcAiToolValues.withAppliedState(Map.of(), "V1")).getMessage().contains("paramVersion"));
+        assertTrue(assertThrows(IllegalStateException.class,
+                () -> TcAiToolValues.withAppliedState(row, "V1")).getMessage().contains("currentlyApplied"));
+    }
+
+    @Test
+    void registrationShowsAppliedStateOnBothParameterRowsAndVersionRows() {
+        var detail = registrationDetail(List.of());
+        String applied = detail.eqp().appliedParamVersion();
+        String inactive = "26.11.23.0001";
+        var parameters = List.of(registrationParameter(81, "GAS_FLOW", "125 sccm"),
+                new UiEqpParam(82, 25, "GAS_FLOW", inactive, "100 sccm", null, null, TIME));
+        var versions = List.of(detail.paramVersionMetas().getFirst(),
+                new UiEqpParamVersion(92, 25, inactive, "이전 버전", TIME, TIME, null, null));
+        var snapshot = new EqpManagementSnapshot(
+                detail.eqp(), null, null, null, null, null, null, null, List.of(), parameters, versions, null, null);
+        var items = TcAiToolValues.registration("PHOTO_001", snapshot, Map.of("eqp", "PHOTO_001"),
+                new TcAiReadService.RegistrationLine(TcAiReadService.LineStatus.UNASSIGNED, null));
+        for (var item : items) {
+            switch (item.ref()) {
+                case "PHOTO_001:parameter:81", "PHOTO_001:parameter-version:91" -> {
+                    assertEquals("적용 중", item.values().get("currentlyApplied"));
+                    assertThat(item.text().lines().toList()).containsSequence(
+                            "버전(paramVersion): " + applied, "현재 적용 여부(currentlyApplied): 적용 중");
+                }
+                case "PHOTO_001:parameter:82", "PHOTO_001:parameter-version:92" -> {
+                    assertEquals("미적용", item.values().get("currentlyApplied"));
+                    assertThat(item.text().lines().toList()).containsSequence(
+                            "버전(paramVersion): " + inactive, "현재 적용 여부(currentlyApplied): 미적용");
+                }
+                default -> assertFalse(item.values().containsKey("currentlyApplied"));
+            }
+        }
+        assertThat(items.stream().map(AiToolItem::ref).toList()).contains(
+                "PHOTO_001:parameter:81", "PHOTO_001:parameter:82",
+                "PHOTO_001:parameter-version:91", "PHOTO_001:parameter-version:92");
     }
 
     @Test
@@ -438,6 +633,25 @@ class TcAiToolConfigurationTest {
         String envelope = new String(assemble(REGISTRATION_TOOL, result).body(), StandardCharsets.UTF_8);
         assertThat(envelope).doesNotContain("LONG_PARAMETER", "힣", "똠", "쀍");
         assertRegistrationEnvelopeKeepsEveryItem(result);
+    }
+
+    @Test
+    void registrationPagesRepeatOnlyTheColumnRowLabelWhenSplittingALongCell() {
+        String header = "[등록 시험]\n조회 조건 > 설비(eqp): EQP";
+        String rowLabel = "진행 작업 1: ";
+        String cell = "X: " + "가".repeat(4100);
+        var values = Map.<String, Object>of("activeWorks", List.of(Map.of("description", cell)));
+        var items = new ArrayList<AiToolItem>();
+        TcAiToolValues.registrationSection(items, "fixture", "등록 시험", Map.of("eqp", "EQP"), values);
+        int firstCellLength = 4000 - header.length() - 1 - rowLabel.length();
+        assertEquals(List.of("fixture", "fixture:part:2", "fixture:part:3"), items.stream().map(AiToolItem::ref).toList());
+        assertEquals(List.of(header + "\n진행 작업(activeWorks): 1건\n진행 작업 열: 설명(description)",
+                        header + "\n" + rowLabel + cell.substring(0, firstCellLength),
+                        header + "\n" + rowLabel + cell.substring(firstCellLength)),
+                items.stream().map(AiToolItem::text).toList());
+        assertEquals(values, items.getFirst().values());
+        assertEquals(Map.of(), items.get(1).values());
+        assertEquals(Map.of(), items.get(2).values());
     }
 
     @Test

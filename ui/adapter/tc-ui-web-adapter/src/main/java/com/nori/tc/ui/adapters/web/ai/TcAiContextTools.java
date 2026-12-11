@@ -142,7 +142,7 @@ final class TcAiContextTools {
         return result;
     }
 
-    private static AiToolItem item(String ref, String title, Map<String, Object> values) {
+    static AiToolItem item(String ref, String title, Map<String, Object> values) {
         var formatted = TcAiToolValues.item(ref, title, Map.of(), textValues(values));
         var item = new AiToolItem(ref, formatted.text(), values, formatted.time());
         if (item.text().codePointCount(0, item.text().length()) <= 4000) return item;
@@ -154,8 +154,10 @@ final class TcAiContextTools {
     private static Map<String, Object> textValues(Map<String, Object> source) {
         var formatted=new LinkedHashMap<String,Object>();
         source.forEach((key,value)->{
-            if(value==null)formatted.put(key,"UNKNOWN");
-            else if(value instanceof Map<?,?> map){var nested=new LinkedHashMap<String,Object>();map.forEach((k,v)->nested.put((String)k,v));formatted.put(key,textValues(nested));}
+            if (value == null) {
+                boolean unknownAtRun = "scenarioVersion".equals(key) || "scenarioSteps".equals(key);
+                formatted.put(key, unknownAtRun ? "UNKNOWN" : null);
+            } else if(value instanceof Map<?,?> map){var nested=new LinkedHashMap<String,Object>();map.forEach((k,v)->nested.put((String)k,v));formatted.put(key,textValues(nested));}
             else if((key.equals("workflowFilter")||key.equals("actionDataIndex"))&&value.equals("{}"))formatted.put(key,"빈 객체({})");
             else formatted.put(key,value);
         });

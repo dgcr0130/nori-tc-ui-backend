@@ -6,13 +6,16 @@ import com.nori.tc.ui.adapters.web.simulator.*;
 import com.nori.tc.ui.core.port.db.*;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.domain.auth.*;
+import com.nori.tc.ui.domain.common.model.UiDcopCollectionRule;
 import com.nori.tc.ui.domain.eqp.UiEqp;
 import com.nori.tc.ui.domain.model.*;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -118,6 +121,43 @@ class TcAiContextToolsTest {
         preserve("model-flow", result);
     }
 
+    @Test void flowWithFortyCollectItemsFitsWithoutTruncationAndMarksMissingTriggerEvent() {
+        var collect = IntStream.rangeClosed(1, 40).mapToObj(index -> {
+            var row = new LinkedHashMap<String, Object>();
+            row.put("dcopItemKey", (long) index);
+            row.put("modelVersionKey", 19L);
+            row.put("dcopItemName", "TEMP_" + index);
+            row.put("eventId", "E1");
+            row.put("variableId", "VID" + index);
+            row.put("collectionRule", UiDcopCollectionRule.LAST.name());
+            row.put("calculationRule", "X*0.1");
+            row.put("orderRule", index);
+            return row;
+        }).toList();
+        var trigger = new LinkedHashMap<String, Object>();
+        trigger.put("eventId", null);
+        trigger.put("workflowFilter", "{}");
+        var values = new LinkedHashMap<String, Object>();
+        values.put("trigger", trigger);
+        values.put("action", Map.of("actionDataIndex", "{}"));
+        values.put("collect", collect);
+        var item = TcAiContextTools.item("ETC_001:model:19:flow:31", "모델 Message Flow", values);
+        assertEquals(40, ((List<?>) item.values().get("collect")).size());
+        assertFalse(item.values().containsKey("textTruncated"));
+        assertTrue(item.text().codePointCount(0, item.text().length()) <= 4000);
+        var lines = item.text().lines().toList();
+        assertTrue(lines.contains("Trigger > 이벤트 ID(eventId): 미등록"));
+        assertTrue(lines.contains("Trigger > Workflow 필터(workflowFilter): 빈 객체({})"));
+        assertTrue(lines.contains("Action > Action 데이터 인덱스(actionDataIndex): 빈 객체({})"));
+        assertTrue(lines.contains("Collect(collect): 40건"));
+        assertTrue(lines.contains("Collect 공통: 모델 버전 키(modelVersionKey): 19 | 이벤트 ID(eventId): E1"
+                + " | 수집 규칙(collectionRule): LAST | 계산 규칙(calculationRule): X*0.1"));
+        assertTrue(lines.contains("Collect 열: 수집 항목 키(dcopItemKey) | 수집 항목(dcopItemName) | 변수 ID(variableId) | 수집 순서(orderRule)"));
+        assertEquals(IntStream.rangeClosed(1, 40).mapToObj(index ->
+                        "Collect " + index + ": " + index + " | TEMP_" + index + " | VID" + index + " | " + index).toList(),
+                lines.stream().filter(line -> line.matches("Collect [0-9]+: .*")).toList());
+    }
+
     @Test void resourceDenialPreventsDetailAndClientCannotChooseModelVersion() {
         when(approvals.readFlows(eq("7"), eq(TcAiApprovalPort.FLOW_PERMISSIONS), eq("ETC_001"), any(), any(), any(AiToolResult.class)))
                 .thenAnswer(invocation -> invocation.getArgument(5));
@@ -167,6 +207,8 @@ class TcAiContextToolsTest {
         // 실행 당시 버전·단계는 항상 비므로 누락이 아니라 observation 값으로 전합니다.
         assertTrue(result.missingFields().isEmpty());
         assertTrue(result.items().getFirst().text().contains("실행 당시 버전의 동일성은 확인 불가"));
+        assertTrue(result.items().getFirst().text().lines().anyMatch("실행 당시 시나리오 버전(scenarioVersion): UNKNOWN"::equals));
+        assertTrue(result.items().getFirst().text().lines().anyMatch("실행 당시 시나리오 단계(scenarioSteps): UNKNOWN"::equals));
         assertEquals(AiToolResult.Status.SUCCESS,result.status());
         preserve("demo-run", result);
     }
