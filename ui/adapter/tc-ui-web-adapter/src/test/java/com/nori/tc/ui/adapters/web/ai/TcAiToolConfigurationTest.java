@@ -43,6 +43,9 @@ class TcAiToolConfigurationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String REGISTRATION_TOOL = "tc.eqp.readRegistration";
     private static final String APPROVED = "승인된 업무 자료";
+    /** {@link #registrationDetail}의 설비에서 하위 묶음을 뺀 계약 필드입니다. */
+    private static final Map<String, Object> REGISTERED = Map.of("appliedParamVersion", "26.11.24.0001", "commInterface", "SECS",
+            "commMode", "ACTIVE", "enabled", true, "eqpIp", "10.0.0.25", "eqpPort", 5000, "isDev", false, "routePartition", 1);
     private final TcAiReadPort port = mock(TcAiReadPort.class);
     private final EqpManagementService management = mock(EqpManagementService.class);
     private final TcAiToolConfiguration configuration = new TcAiToolConfiguration(new TcAiReadService(port, mock(TcAiReadPort.RedisReads.class)),
@@ -80,8 +83,8 @@ class TcAiToolConfigurationTest {
                 new EqpQueryPort.EqpRuntimeStateView("OFFLINE", "DOWN", null, "STARTED"), List.of())));
         var item = snapshot(Map.of("eqp", "CLN_001")).items().getFirst();
         assertEquals(APPROVED, item.text());
-        assertEquals(Map.of("activeWorks", List.of(), "lotStatus", "UNKNOWN", "runtimeState", Map.of("eqpState", "DOWN")),
-                item.values());
+        assertEquals(Map.of("activeWorks", List.of(), "lotStatus", "UNKNOWN", "runtimeState",
+                        Map.of("controlState", "OFFLINE", "eqpState", "DOWN", "desiredState", "STARTED")), item.values());
     }
 
     @Test
@@ -92,7 +95,7 @@ class TcAiToolConfigurationTest {
         when(port.readEquipment("EQP")).thenReturn(Optional.of(new EquipmentFacts(eqp, null, List.of(work))));
         var result = snapshot(Map.of("eqp", "EQP"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
-        assertEquals(Map.of("activeWorks", List.of("W1"), "lotStatus", "ACTIVE"), result.items().getFirst().values());
+        assertEquals(Map.of("activeWorks", List.of("W1"), "lotStatus", "ACTIVE", "currentLot", Map.of("lotId", "LOT1")), result.items().getFirst().values());
     }
 
     @Test
@@ -217,7 +220,7 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void lotDetailsAndRuntimeStatesOutsideContractDoNotLeave() {
+    void lotDetailsOutsideContractDoNotLeave() {
         var eqp = new UiEqp(25L, "CLN_001", 2, UiProtocolType.SECS, null, false, 1, "10.0.0.5", 5000,
                 3, null, null, null, true, TIME, TIME, null, null);
         var lots = IntStream.rangeClosed(1, 22).mapToObj(i -> new Lot(i, 9, "CARRIER01", "LOT%04d".formatted(i), null, null, TIME)).toList();
@@ -225,10 +228,11 @@ class TcAiToolConfigurationTest {
         when(port.readEquipment("CLN_001")).thenReturn(Optional.of(new EquipmentFacts(eqp,
                 new EqpQueryPort.EqpRuntimeStateView("OFFLINE", "DOWN", null, "STARTED"), List.of(work))));
         var result = snapshot(Map.of("eqp", "CLN_001"));
-        assertEquals(Map.of("activeWorks", List.of("W9"), "lotStatus", "MULTI", "runtimeState", Map.of("eqpState", "DOWN")),
+        assertEquals(Map.of("activeWorks", List.of("W9"), "lotStatus", "MULTI", "runtimeState",
+                        Map.of("controlState", "OFFLINE", "eqpState", "DOWN", "desiredState", "STARTED")),
                 result.items().getFirst().values());
         String envelope = new String(assemble("tc.eqp.getOperationalSnapshot", result).body(), StandardCharsets.UTF_8);
-        assertThat(envelope).doesNotContain("CARRIER01", "LOT0001", "OP01", "OFFLINE", "STARTED", "10.0.0.5");
+        assertThat(envelope).doesNotContain("CARRIER01", "LOT0001", "OP01", "10.0.0.5");
         assertEquals(1, JSON.readTree(envelope).at("/data/items").size());
     }
 
@@ -282,7 +286,7 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void modelProjectsNameAndMessageNamesButNotParametersOrEmptyNames() {
+    void modelProjectsNamesAndParametersButNotEmptyRows() {
         var parameters = List.of(new UiModelParam(8, 3, "P8", null, null, TIME), new UiModelParam(7, 3, null, "value", null, null));
         when(port.readModels("EQP")).thenReturn(List.of(new ModelFacts(model(3, null), parameters,
                 List.of(new UiModelSecsMessage(12, 3, null, null, TIME), new UiModelSecsMessage(11, 3, "S1F1", null, null)),
@@ -290,12 +294,14 @@ class TcAiToolConfigurationTest {
                 List.of(new UiModelMesMessage(14, 3, null, null, TIME)))));
         var result = models(Map.of("eqp", "EQP"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
-        assertEquals(List.of("3", "3:secs-message:11"), result.items().stream().map(AiToolItem::ref).toList());
-        assertEquals(Map.of("modelName", "fixture-model"), result.items().getFirst().values());
+        assertEquals(List.of("3", "3:model-parameter:8", "3:model-parameter:7", "3:secs-message:11"), result.items().stream().map(AiToolItem::ref).toList());
+        assertEquals(Map.of("modelName", "fixture-model", "modelVersion", "v1", "status", "OPERATE"), result.items().getFirst().values());
+        assertEquals(Map.of("row", Map.of("paramName", "P8")), result.items().get(1).values());
+        assertEquals(Map.of("row", Map.of("paramValue", "value")), result.items().get(2).values());
         assertEquals(Map.of("row", Map.of("secsMsgName", "S1F1")), result.items().getLast().values());
         assertTrue(result.items().stream().allMatch(item -> item.time() == null && item.text().equals(APPROVED)));
-        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("P8", "parent-ref", "detailType", "description");
-        assertEquals(2, envelope(result).at("/data/items").size());
+        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("parent-ref", "detailType", "description");
+        assertEquals(4, envelope(result).at("/data/items").size());
     }
 
     @Test
@@ -326,29 +332,30 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void modelParameterRowsAreNotPublicFields() {
-        var rows = IntStream.rangeClosed(1, 120).mapToObj(i -> new UiModelParam(i, 3, "P" + i, "가".repeat(60), null, TIME)).toList();
+    void modelParameterRowsBeyondTheEnvelopeLimitAreReportedAsTruncated() {
+        var rows = IntStream.rangeClosed(1, 120).mapToObj(i -> new UiModelParam(i, 3, "P" + i, "가".repeat(60), "설명", TIME)).toList();
         when(port.readModels("EQP")).thenReturn(List.of(new ModelFacts(model(3, null), rows, List.of(), List.of(), List.of())));
         var result = models(Map.of("eqp", "EQP"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
-        assertEquals(List.of("3"), result.items().stream().map(AiToolItem::ref).toList());
+        assertEquals(121, result.items().size());
         var root = envelope(result);
-        assertEquals("SUCCESS", root.get("status").asString());
-        assertEquals(1, root.at("/data/items").size());
-        assertEquals(0, root.get("missingFields").size());
-        assertThat(root.toString()).doesNotContain("P120", "가");
+        assertEquals("PARTIAL", root.get("status").asString());
+        assertEquals(100, root.at("/data/items").size());
+        assertEquals("truncatedItems", root.at("/missingFields/0").asString());
+        assertEquals(0, root.at("/retentionMeta/missingRanges").size());
+        assertThat(root.toString()).doesNotContain("설명");
     }
 
     @Test
-    void oversizedParameterValueNeverReachesTheEnvelope() {
+    void longParameterValueIsShortenedAndSecretNamedValueIsOmitted() {
         var longRow = new UiModelParam(1, 3, "P", "😀".repeat(4001), null, TIME);
-        var shortRow = new UiModelParam(2, 3, "P2", "v", null, TIME);
-        when(port.readModels("EQP")).thenReturn(List.of(new ModelFacts(model(3, null), List.of(longRow, shortRow), List.of(), List.of(), List.of())));
+        var secretRow = new UiModelParam(2, 3, "Password", "FAKE_SECRET_VALUE", null, TIME);
+        when(port.readModels("EQP")).thenReturn(List.of(new ModelFacts(model(3, null), List.of(longRow, secretRow), List.of(), List.of(), List.of())));
         var root = envelope(models(Map.of("eqp", "EQP")));
-        assertEquals(1, root.at("/data/items").size());
-        assertEquals("3", root.at("/data/items/0/ref").asString());
-        assertEquals(0, root.at("/retentionMeta/missingRanges").size());
-        assertThat(root.toString()).doesNotContain("😀", "P2");
+        assertEquals("SUCCESS", root.get("status").asString());
+        assertEquals("😀".repeat(1992) + "…(이하 생략)", root.at("/data/items/1/values/row/paramValue").asString());
+        assertEquals("{\"paramName\":\"Password\"}", root.at("/data/items/2/values/row").toString());
+        assertThat(root.toString()).doesNotContain("FAKE_SECRET_VALUE");
     }
 
     @Test
@@ -404,11 +411,11 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void explicitWebImportsAndConditionalGraphHaveOneResolverAndFiveRegistrations() {
+    void explicitWebImportsAndConditionalGraphRegisterEveryTool() {
         assertThat(UiWebAdapterModuleConfiguration.class.getAnnotation(Import.class).value())
-                .contains(TcAiIdentityResolver.class, TcAiToolConfiguration.class);
-        var runner = new ApplicationContextRunner().withUserConfiguration(TcAiIdentityResolver.class,
-                TcAiToolConfiguration.class, TcAiReadService.class);
+                .contains(TcAiIdentityResolver.class).contains(TcAiToolConfigurations.all());
+        var runner = new ApplicationContextRunner().withUserConfiguration(TcAiToolConfigurations.all())
+                .withUserConfiguration(TcAiIdentityResolver.class, TcAiReadService.class);
         runner.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(TcAiReadService.class)
                 .doesNotHaveBean(AiRequestIdentityResolver.class).doesNotHaveBean(AiToolRegistration.class));
         runner.withPropertyValues("nori.ai.integration.enabled=true")
@@ -425,13 +432,12 @@ class TcAiToolConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(AiRequestIdentityResolver.class);
                     assertThat(context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId))
-                            .containsExactlyInAnyOrder("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState", "tc.eqp.readRegistration",
-                                    "tc.model.read", "tc.dlq.list", "tc.commLogs.search", "tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
+                            .containsExactlyInAnyOrderElementsOf(Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).toList());
                 });
     }
 
     @Test
-    void registrationReusesManagementDetailAndProjectsOnlyAddressAndPort() {
+    void registrationReusesManagementDetailAndProjectsOneItemPerEquipment() {
         var detail = registrationDetail(List.of(registrationParameter(81, "GAS_FLOW", "125 sccm")));
         when(management.getManageDetail("PHOTO_001")).thenReturn(Optional.of(detail));
         var result = registration(Map.of("eqp", "PHOTO_001"));
@@ -440,7 +446,7 @@ class TcAiToolConfigurationTest {
         assertThat(result.items()).singleElement().satisfies(item -> {
             assertEquals("PHOTO_001", item.ref());
             assertEquals(APPROVED, item.text());
-            assertEquals(Map.of("eqpIp", "10.0.0.25", "eqpPort", 5000), item.values());
+            assertEquals(REGISTERED, item.values());
         });
         assertThat(JSON.writeValueAsString(result.items())).doesNotContain("PHOTO_MODEL", "LINE_BASED", "MODBUS_TCP",
                 "/logs/photo", "GAS_FLOW", "125 sccm", "등록 버전 설명", "LP01", "photo-gateway.jar", "photo-business.jar");
@@ -531,7 +537,7 @@ class TcAiToolConfigurationTest {
         var result = registration(Map.of("eqp", "PHOTO_001"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
         assertTrue(result.missingFields().isEmpty());
-        assertEquals(Map.of("eqpIp", "10.0.0.25", "eqpPort", 5000), result.items().getFirst().values());
+        assertEquals(REGISTERED, result.items().getFirst().values());
         assertRegistrationEnvelopeKeepsEveryItem(result);
         verify(management).getManageDetail("PHOTO_001");
         verify(port, atLeastOnce()).readLine(2);
@@ -592,7 +598,7 @@ class TcAiToolConfigurationTest {
             var result = registration(Map.of("eqp", eqp));
             assertEquals(AiToolResult.Status.SUCCESS, result.status());
             assertEquals(eqp, result.items().getFirst().ref());
-            assertEquals(Map.of("eqpIp", "10.0.0.25", "eqpPort", 5000), result.items().getFirst().values());
+            assertEquals(without(REGISTERED, "appliedParamVersion"), result.items().getFirst().values());
             verify(management).getManageDetail(eqp);
         }
         verify(port, atLeastOnce()).readLine(2);
@@ -670,7 +676,7 @@ class TcAiToolConfigurationTest {
             assertThat(output).doesNotContain(secret, Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8)));
         }
         assertTrue(registrationValues(result, "jarFile").isEmpty());
-        assertEquals(Map.of("eqpIp", "10.0.0.25", "eqpPort", 5000), result.items().getFirst().values());
+        assertEquals(REGISTERED, result.items().getFirst().values());
         String envelope = new String(assemble(REGISTRATION_TOOL, result).body(), StandardCharsets.UTF_8);
         for (String secret : secrets) assertFalse(envelope.contains(secret));
     }
@@ -684,7 +690,7 @@ class TcAiToolConfigurationTest {
         assertEquals(List.of("publicProjection"), result.missingFields());
         assertThat(result.items()).singleElement().satisfies(item -> {
             assertEquals("PHOTO_001", item.ref());
-            assertEquals(Map.of("eqpPort", 5000), item.values());
+            assertEquals(without(REGISTERED, "eqpIp"), item.values());
         });
         assertThat(JSON.writeValueAsString(result.items())).doesNotContain("10.0.0.25", "PHOTO_MODEL", "eqpIp");
     }
@@ -749,6 +755,12 @@ class TcAiToolConfigurationTest {
 
     private static UiEqpParam registrationParameter(long key, String name, String value) {
         return new UiEqpParam(key, 25, name, "26.11.24.0001", value, "파라미터 설명", "fixture-creator", TIME);
+    }
+
+    private static Map<String, Object> without(Map<String, Object> values, String key) {
+        var copy = new HashMap<>(values);
+        copy.remove(key);
+        return copy;
     }
 
     private static String registrationText(AiToolResult result) {

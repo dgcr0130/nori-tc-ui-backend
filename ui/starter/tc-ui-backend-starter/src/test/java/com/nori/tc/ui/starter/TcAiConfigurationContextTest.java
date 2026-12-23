@@ -6,6 +6,7 @@ import com.nori.tc.ui.adapters.redis.config.UiRedisAdapterModuleConfiguration;
 import com.nori.tc.ui.adapters.web.config.UiWebAdapterModuleConfiguration;
 import com.nori.tc.ui.core.ai.TcAiReadPort;
 import com.nori.tc.ui.core.ai.TcAiReadService;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.core.service.EqpManagementService;
 import java.util.Arrays;
 import java.util.List;
@@ -19,10 +20,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** 네 소유 모듈의 명시적 import에서 AI 그래프를 모아 활성·비활성 등록을 확인합니다. */
 class TcAiConfigurationContextTest {
     private static final List<String> AI_TYPES = List.of("TcAiDbReadAdapter", "TcAiReadService",
-            "TcAiIdentityResolver", "TcAiToolConfiguration", "TcAiRedisReadAdapter", "TcAiAccessDecisionProvider", "TcAiApprovalStore");
+            "TcAiIdentityResolver", "TcAiToolConfiguration", "TcAiMessageToolConfiguration",
+            "TcAiLogToolConfiguration", "TcAiTraceToolConfiguration", "TcAiCodeToolConfiguration", "TcAiFleetToolConfiguration",
+            "TcAiDeployToolConfiguration", "TcAiRecoveryToolConfiguration", "TcAiRedisReadAdapter", "TcAiAccessDecisionProvider", "TcAiApprovalStore");
 
     @Test
-    void moduleImportsAssembleTheFiveToolGraph() throws ClassNotFoundException {
+    void moduleImportsAssembleEveryTool() throws ClassNotFoundException {
         Class<?>[] imports = Stream.of(UiDbAdapterModuleConfiguration.class, UiCoreModuleConfiguration.class,
                         UiWebAdapterModuleConfiguration.class, UiRedisAdapterModuleConfiguration.class)
                 .flatMap(module -> Arrays.stream(module.getAnnotation(Import.class).value()))
@@ -50,10 +53,8 @@ class TcAiConfigurationContextTest {
             assertThat(context).hasNotFailed().hasSingleBean(TcAiReadService.class).hasSingleBean(TcAiReadPort.class);
             assertThat(context).hasSingleBean(TcAiReadPort.RedisReads.class);
             assertThat(context.getBeansOfType(resolver)).hasSize(1);
-            assertThat(context.getBeansOfType(registration)).hasSize(9);
             assertThat(context.getBeansOfType(registration).values()).extracting(AiToolRegistration::toolId)
-                    .containsExactlyInAnyOrder("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState", "tc.eqp.readRegistration",
-                            "tc.model.read", "tc.dlq.list", "tc.commLogs.search", "tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
+                    .containsExactlyInAnyOrderElementsOf(Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).toList());
             assertThat(context.getBeansOfType(com.nori.ai.integration.api.AiDocumentScopeRegistration.class).values())
                     .extracting(com.nori.ai.integration.api.AiDocumentScopeRegistration::toolId)
                     .containsExactlyInAnyOrder("document.user", "document.admin");

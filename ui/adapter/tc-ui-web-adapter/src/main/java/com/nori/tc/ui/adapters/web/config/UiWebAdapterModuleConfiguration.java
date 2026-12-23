@@ -3,6 +3,13 @@ package com.nori.tc.ui.adapters.web.config;
 import com.nori.tc.ui.adapters.web.ai.TcAiIdentityResolver;
 import com.nori.tc.ui.adapters.web.ai.TcAiAccessDecisionProvider;
 import com.nori.tc.ui.adapters.web.ai.TcAiToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiMessageToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiLogToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiTraceToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiCodeToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiFleetToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiDeployToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiRecoveryToolConfiguration;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminAssembler;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminFacade;
 import com.nori.tc.ui.adapters.web.application.admin.PermissionAdminAssembler;
@@ -51,6 +58,13 @@ import org.springframework.context.annotation.Import;
         TcAiIdentityResolver.class,
         TcAiAccessDecisionProvider.class,
         TcAiToolConfiguration.class,
+        TcAiMessageToolConfiguration.class,
+        TcAiLogToolConfiguration.class,
+        TcAiTraceToolConfiguration.class,
+        TcAiCodeToolConfiguration.class,
+        TcAiFleetToolConfiguration.class,
+        TcAiDeployToolConfiguration.class,
+        TcAiRecoveryToolConfiguration.class,
         UiSimulatorConfiguration.class,
         UiSecurityPolicyConfiguration.class,
         OpenApiInfoConfig.class,

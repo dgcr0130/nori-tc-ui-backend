@@ -4,13 +4,6 @@ import com.nori.ai.integration.api.AiAccessDecisionProvider;
 import com.nori.ai.integration.api.AiDocumentScopeRegistration;
 import com.nori.ai.integration.api.AiToolRegistration;
 import com.nori.ai.integration.config.AiContractCatalog;
-import com.nori.tc.ui.core.ai.TcAiReadPort;
-import com.nori.tc.ui.core.ai.TcAiReadService;
-import com.nori.tc.ui.core.port.db.EqpQueryPort;
-import com.nori.tc.ui.core.port.db.PermissionPort;
-import com.nori.tc.ui.core.port.db.UserPort;
-import com.nori.tc.ui.core.service.EqpManagementService;
-import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
@@ -22,16 +15,14 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.Mockito.mock;
 
 /** 공유 골든 픽스처(설계 3.10)와 TC 웹 어댑터의 실제 등록 Bean으로 만든 호스트 계약을 대조합니다. */
 class TcAiContractTest {
-    private static final String FIXTURE_SHA256 = "f74e4968207a57dcbce0b1f2f8ae54e68bfa372c20e19e5b1833e808ae6341ea";
-    private static final String TC_CONTRACT_DIGEST = "419760aaee69a547c48ff9d445e25ba28022509009857dd7a3799552c91b28d5";
+    private static final String FIXTURE_SHA256 = "02e73da5d5e9cb924b0c229227ad093ce33d35e157cc3ed156b2e72528d9762e";
+    private static final String TC_CONTRACT_DIGEST = "9ec0f62bc6a0e6c28a4fc06b2f8b32821f07868a386c659e3974eb6c169fa4ce";
 
     @Test
     void tcContractMatchesGoldenBytesAndDigest() throws IOException {
@@ -41,20 +32,12 @@ class TcAiContractTest {
         }
         assertEquals(FIXTURE_SHA256, AiAccessDecisionProvider.digestOf(golden));
         var catalog = new AtomicReference<AiContractCatalog>();
-        new ApplicationContextRunner().withUserConfiguration(TcAiToolConfiguration.class)
-                .withPropertyValues("nori.ai.integration.enabled=true")
-                .withBean(TcAiReadService.class, () -> new TcAiReadService(mock(TcAiReadPort.class), mock(TcAiReadPort.RedisReads.class)))
-                .withBean(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class, () -> new TcAiVisibleApprovals(Set.of(), null))
-                .withBean(EqpManagementService.class, () -> mock(EqpManagementService.class))
-                .withBean(UserPort.class, () -> mock(UserPort.class))
-                .withBean(PermissionPort.class, () -> mock(PermissionPort.class))
-                .withBean(EqpQueryPort.class, () -> mock(EqpQueryPort.class))
-                .withBean(ModelFlowQueryService.class, () -> mock(ModelFlowQueryService.class))
+        TcAiToolConfigurations.runner()
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var tools = List.copyOf(context.getBeansOfType(AiToolRegistration.class).values());
                     var documents = List.copyOf(context.getBeansOfType(AiDocumentScopeRegistration.class).values());
-                    assertEquals(11, tools.size() + documents.size());
+                    assertEquals(23, tools.size() + documents.size());
                     catalog.set(new AiContractCatalog("TC", "AI_REVIEW", tools, documents));
                 });
         assertArrayEquals(golden, catalog.get().json());

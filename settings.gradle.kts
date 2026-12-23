@@ -158,6 +158,15 @@ project(":ui:adapter:tc-ui-kafka-adapter").projectDir = file("ui/adapter/tc-ui-k
 include(":ui:adapter:tc-ui-redis-adapter")
 project(":ui:adapter:tc-ui-redis-adapter").projectDir = file("ui/adapter/tc-ui-redis-adapter")
 
+include(":ui:adapter:tc-ui-loki-adapter")
+project(":ui:adapter:tc-ui-loki-adapter").projectDir = file("ui/adapter/tc-ui-loki-adapter")
+
+include(":ui:adapter:tc-ui-tempo-adapter")
+project(":ui:adapter:tc-ui-tempo-adapter").projectDir = file("ui/adapter/tc-ui-tempo-adapter")
+
+include(":ui:adapter:tc-ui-gitlab-adapter")
+project(":ui:adapter:tc-ui-gitlab-adapter").projectDir = file("ui/adapter/tc-ui-gitlab-adapter")
+
 include(":ui:adapter:tc-ui-web-adapter")
 project(":ui:adapter:tc-ui-web-adapter").projectDir = file("ui/adapter/tc-ui-web-adapter")
 

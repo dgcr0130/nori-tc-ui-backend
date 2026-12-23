@@ -1,0 +1,194 @@
+[
+  {
+    "input": "2026-12-24T01:02:03.123Z INFO [main] c.n.tc.gateway.Session - eqp=ETC_001 state=OFFLINE retry=3 traceId=4bf92f3577b34da6a3ce929d0e0e4736",
+    "masked": "2026-12-24T01:02:03.123Z INFO [main] c.n.tc.gateway.Session - eqp=ETC_001 state=OFFLINE retry=3 traceId=4bf92f3577b34da6a3ce929d0e0e4736"
+  },
+  {
+    "input": "ERROR SocketException: Connection reset by peer (host=10.0.0.5, port=5000)\n\tat com.nori.tc.gateway.Session.read(Session.java:118)\n\tat java.base/java.lang.Thread.run(Thread.java:1583)",
+    "masked": "ERROR SocketException: Connection reset by peer (host=10.0.0.5, port=5000)\n\tat com.nori.tc.gateway.Session.read(Session.java:118)\n\tat java.base/java.lang.Thread.run(Thread.java:1583)"
+  },
+  {
+    "input": "WARN login failed password=fake-pass-01 user=op01",
+    "masked": "WARN login failed [마스킹] user=op01"
+  },
+  {
+    "input": "Authorization: Bearer fakeToken.abc-DEF_123== next=1",
+    "masked": "Authorization: [마스킹] next=1"
+  },
+  {
+    "input": "bearer\n  fake/token+value~1 끝",
+    "masked": "[마스킹] 끝"
+  },
+  {
+    "input": "api_key: 'FAKEKEY123', mode=REMOTE",
+    "masked": "[마스킹]', mode=REMOTE"
+  },
+  {
+    "input": "API-KEY=FAKE;apikey : FAKE2}",
+    "masked": "[마스킹];[마스킹]}"
+  },
+  {
+    "input": "passwd = \"fake value\" 이후 글",
+    "masked": "[마스킹] value\" 이후 글"
+  },
+  {
+    "input": "문의: gildong.fake@example.com 으로 보냈습니다",
+    "masked": "문의: [마스킹] 으로 보냈습니다"
+  },
+  {
+    "input": "a@b, user@host, x@y.z",
+    "masked": "a@b, user@host, [마스킹]"
+  },
+  {
+    "input": "담당 010-1234-5678 / +82 10-1234-5678 / 01012345678 / 0212345678",
+    "masked": "담당 [마스킹] / [마스킹] / [마스킹] / 0212345678"
+  },
+  {
+    "input": "seq=2010123456789 lot=LOT-0101-1234",
+    "masked": "seq=2010123456789 lot=LOT-0101-1234"
+  },
+  {
+    "input": "이름: 홍길동, 부서: 생산",
+    "masked": "[마스킹], 부서: 생산"
+  },
+  {
+    "input": "표시 이름=홍길동; 성명 : 임꺽정 display_name=fake",
+    "masked": "[마스킹]; [마스킹] [마스킹]"
+  },
+  {
+    "input": "AIGW_SENTINEL_fake-1 SENTINEL:abc 확인",
+    "masked": "[마스킹] [마스킹] 확인"
+  },
+  {
+    "input": "String password = \"fake\";\nprivate final String tokenFile;\nint count = 3;",
+    "masked": "String [마스킹]\";\nprivate final String tokenFile;\nint count = 3;"
+  },
+  {
+    "input": "if (session.token() == null) { throw new IllegalStateException(\"token: missing\"); }",
+    "masked": "if (session.token() == null) { throw new IllegalStateException(\"[마스킹]\"); }"
+  },
+  {
+    "input": "@Bean\npublic HttpClient client() {\n    return HttpClient.newBuilder().connectTimeout(Duration.ofMillis(5000)).build();\n}",
+    "masked": "@Bean\npublic HttpClient client() {\n    return HttpClient.newBuilder().connectTimeout(Duration.ofMillis(5000)).build();\n}"
+  },
+  {
+    "input": "S6F11 W\n<L [3]\n  <U4 [1] 101>\n  <A [7] \"ETC_001\">\n  <L [1] <A [6] \"LOT=01\">>\n>.",
+    "masked": "S6F11 W\n<L [3]\n  <U4 [1] 101>\n  <A [7] \"ETC_001\">\n  <L [1] <A [6] \"LOT=01\">>\n>."
+  },
+  {
+    "input": "S2F41 <L [2] <A \"PASSWORD=FAKE\"> <A \"START\">>",
+    "masked": "S2F41 <L [2] <A \"[마스킹]\"> <A \"START\">>"
+  },
+  {
+    "input": "{\"eqpId\":\"ETC_001\",\"lot\":\"LOT01\",\"values\":[1,2,3],\"state\":\"RUN\"}",
+    "masked": "{\"eqpId\":\"ETC_001\",\"lot\":\"LOT01\",\"values\":[1,2,3],\"state\":\"RUN\"}"
+  },
+  {
+    "input": "{\"note\":\"token=fake,next\",\"mail\":\"fake@example.co.kr\"}",
+    "masked": "{\"note\":\"[마스킹],next\",\"mail\":\"[마스킹]\"}"
+  },
+  {
+    "input": "{\"password\":\"fake-json\"}",
+    "masked": "{\"[마스킹]\"}"
+  },
+  {
+    "input": "secret=Bearer fake123 password=token=fake",
+    "masked": "[마스킹] [마스킹]"
+  },
+  {
+    "input": "BeArEr FAKE ToKeN:FAKE PASSWORD\t=\tFAKE",
+    "masked": "[마스킹] [마스킹] [마스킹]"
+  },
+  {
+    "input": "key=ſecret=1 toKen=2 passwort=3",
+    "masked": "key=ſecret=1 [마스킹] passwort=3"
+  },
+  {
+    "input": "a.b.c=d&e=f?g='h' jdbc:postgresql://db:5432/tc?user=tc",
+    "masked": "a.b.c=d&e=f?g='h' jdbc:postgresql://db:5432/tc?user=tc"
+  },
+  {
+    "input": "공백만\n\n줄바꿈\t탭 유지 😀 𐐀",
+    "masked": "공백만\n\n줄바꿈\t탭 유지 😀 𐐀"
+  },
+  {
+    "input": "",
+    "masked": ""
+  },
+  {
+    "input": "추적 a01012345678bcde 커밋 01012345678abcdef0123456789abcdef0123456 끝",
+    "masked": "추적 a01012345678bcde 커밋 01012345678abcdef0123456789abcdef0123456 끝"
+  },
+  {
+    "input": "id=a0101234-5678-4abc-8def-010123456789 span=4bf92f3577b34da6a3ce929d0e0e4736:00f067aa0ba902b7",
+    "masked": "id=a0101234-5678-4abc-8def-010123456789 span=4bf92f3577b34da6a3ce929d0e0e4736:00f067aa0ba902b7"
+  },
+  {
+    "input": "A01012345678BCDEF xa01012345678bcdef a01012345678bcd",
+    "masked": "A[마스킹]BCDEF xa[마스킹]bcdef a[마스킹]bcd"
+  },
+  {
+    "input": "lot=LOT20261016001234 tel01012345678 전화01012345678입니다",
+    "masked": "lot=LOT20261016001234 tel[마스킹] 전화[마스킹]입니다"
+  },
+  {
+    "input": "{\"eqpId\":\"ETC_001\",\"password\":\"두 낱말, 쉼표;와 }\",\"next\":\"나\"}",
+    "masked": "{\"eqpId\":\"ETC_001\",\"[마스킹]\",\"next\":\"나\"}"
+  },
+  {
+    "input": "{\"token\" : \"x\", \"n\":1}",
+    "masked": "{\"[마스킹]\", \"n\":1}"
+  },
+  {
+    "input": "{\\\"apiKey\\\":\\\"fake value\\\",\\\"eqp\\\":\\\"E1\\\"}",
+    "masked": "{\\\"[마스킹]\\\",\\\"eqp\\\":\\\"E1\\\"}"
+  },
+  {
+    "input": "{\\\\\\\"secret\\\\\\\":\\\\\\\"fake\\\\\\\"}",
+    "masked": "{\\\\\\\"[마스킹]\\\\\\\"}"
+  },
+  {
+    "input": "{'secret':'O\"Brien','k':'v'}",
+    "masked": "{'[마스킹]','k':'v'}"
+  },
+  {
+    "input": "\"password\":\"ab\\\"cd\",\"n\":1",
+    "masked": "\"[마스킹]\",\"n\":1"
+  },
+  {
+    "input": "{\"password\":\"잘린 본문",
+    "masked": "{\"[마스킹]"
+  },
+  {
+    "input": "\"token\":\"잘린 줄\n다음 줄",
+    "masked": "\"[마스킹]\n다음 줄"
+  },
+  {
+    "input": "{\"token\":12345}",
+    "masked": "{\"[마스킹]}"
+  },
+  {
+    "input": "{\"password\":\"\",\"이름\":\"\",\"token\" : \"\"}",
+    "masked": "{\"password\":\"\",\"이름\":\"\",\"token\" : \"\"}"
+  },
+  {
+    "input": "{\"displayName\":\"홍 길동\",\"표시 이름\":\"가 나\",\"성명\":\"x\"}",
+    "masked": "{\"[마스킹]\",\"[마스킹]\",\"[마스킹]\"}"
+  },
+  {
+    "input": "이름=\"홍길동\" 이름=\"\"\" \"\"\" 이름:\"\"",
+    "masked": "[마스킹] [마스킹] \"\"\" 이름:\"\""
+  },
+  {
+    "input": "{\"max_tokens\":512,\"tokenizer\":\"qwen\",\"secretary\":\"가\"}",
+    "masked": "{\"max_tokens\":512,\"tokenizer\":\"qwen\",\"secretary\":\"가\"}"
+  },
+  {
+    "input": "메시지 이름을 \"S1F1\"로 \"password\", \"token\"",
+    "masked": "메시지 이름을 \"S1F1\"로 \"password\", \"token\""
+  },
+  {
+    "input": "\"password\":'x' password=\"x\" token:\\\"fake\\\"",
+    "masked": "\"[마스킹]' [마스킹]\" [마스킹]\""
+  }
+]

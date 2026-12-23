@@ -2,10 +2,13 @@ package com.nori.tc.ui.starter;
 
 import com.nori.common.runtime.support.KafkaAdminConnectivityHealthIndicator;
 import com.nori.tc.ui.adapter.db.config.UiDbAdapterAutoConfiguration;
+import com.nori.tc.ui.adapters.gitlab.config.UiGitlabAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.kafka.config.UiKafkaAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.kafka.config.UiKafkaTopicProperties;
+import com.nori.tc.ui.adapters.loki.config.UiLokiAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.redis.config.UiRedisAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.redis.config.UiRedisProperties;
+import com.nori.tc.ui.adapters.tempo.config.UiTempoAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.web.config.UiWebAdapterAutoConfiguration;
 import com.nori.tc.ui.adapters.web.simulator.LiveMapSimulatorRunFacade;
 import com.nori.tc.ui.core.coordination.UiCoordinationStatus;
@@ -48,6 +51,9 @@ import java.util.concurrent.Executor;
  *   <li>{@link UiKafkaAdapterAutoConfiguration} — Kafka Publisher/Subscriber + 토픽 설정</li>
  *   <li>{@link UiRedisAdapterAutoConfiguration} — UI Backend 단일 Redis 연결</li>
  *   <li>{@link UiDbAdapterAutoConfiguration} — DB Port 구현 어댑터</li>
+ *   <li>{@link UiLokiAdapterAutoConfiguration} — AI 서비스 로그 원천</li>
+ *   <li>{@link UiTempoAdapterAutoConfiguration} — AI 분산 추적 원천</li>
+ *   <li>{@link UiGitlabAdapterAutoConfiguration} — AI 소스 코드 원천</li>
  * </ul>
  *
  * <p>Spring Boot AutoConfiguration 등록 파일:</p>
@@ -65,7 +71,10 @@ import java.util.concurrent.Executor;
         UiWebAdapterAutoConfiguration.class,   // Web: Controller + Security
         UiKafkaAdapterAutoConfiguration.class, // Kafka: Publisher/Subscriber + Listener config
         UiRedisAdapterAutoConfiguration.class, // Redis: shared connection + logical templates + Pub/Sub
-        UiDbAdapterAutoConfiguration.class     // DB: JPA Store Port adapter
+        UiDbAdapterAutoConfiguration.class,    // DB: JPA Store Port adapter
+        UiLokiAdapterAutoConfiguration.class,  // AI: 서비스 로그 원천
+        UiTempoAdapterAutoConfiguration.class, // AI: 분산 추적 원천
+        UiGitlabAdapterAutoConfiguration.class // AI: 소스 코드 원천
 })
 public class TcUiBackendAutoConfiguration {
 
@@ -96,7 +105,8 @@ public class TcUiBackendAutoConfiguration {
      */
     public TcUiBackendAutoConfiguration() {
         log.info("UI_BOOT_STARTING. imports=[UiWebAdapterAutoConfiguration, UiKafkaAdapterAutoConfiguration, "
-                + "UiRedisAdapterAutoConfiguration, UiDbAdapterAutoConfiguration]");
+                + "UiRedisAdapterAutoConfiguration, UiDbAdapterAutoConfiguration, UiLokiAdapterAutoConfiguration, "
+                + "UiTempoAdapterAutoConfiguration, UiGitlabAdapterAutoConfiguration]");
     }
 
     /**

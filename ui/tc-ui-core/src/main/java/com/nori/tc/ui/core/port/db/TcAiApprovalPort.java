@@ -56,7 +56,7 @@ public interface TcAiApprovalPort {
 
     /**
      * 같은 도구의 모든 항목에 같은 가시 필드를 적용합니다.
-     * {@code modelVersionKey}는 MODEL 도구에서만 값이 있고, 투영은 그 버전의 행만 남깁니다.
+     * {@code modelVersionKey}는 모델에 묶인 도구에서만 값이 있고, MODEL 투영은 그 버전의 행만 남깁니다.
      */
     record PublicAccess(Set<String> visibleFields, Set<String> currentPermissions, Long modelVersionKey) {
         public PublicAccess {

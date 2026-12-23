@@ -24,10 +24,11 @@ VALUES (99000901, 99000901), (99000901, 99000902), (99000902, 99000901) ON CONFL
 INSERT INTO public.tc_ui_permission(perm_code, perm_name, resource_type, resource)
 VALUES ('EQP_READ','설비 읽기','API','/api/eqp'), ('MODEL_READ','모델 읽기','API','/api/model'),
        ('COMM_LOG_READ','통신 기록 읽기','API','/api/comm-log'),
+       ('DEPLOY_READ','배포 읽기','API','/api/deploys'), ('AI_LOG_READ','서비스 로그 읽기','API','/api/ai'),
        ('AI_DOC_READ','문서 읽기','API','/api/ai'), ('AI_ADMIN_DOC_READ','관리 문서 읽기','API','/api/ai')
 ON CONFLICT (perm_code) DO UPDATE SET is_active=true;
 INSERT INTO public.tc_user_group_permission(group_id, perm_id)
 SELECT 99000901, perm_id FROM public.tc_ui_permission
-WHERE perm_code IN ('EQP_READ','MODEL_READ','COMM_LOG_READ','AI_DOC_READ','AI_ADMIN_DOC_READ') ON CONFLICT DO NOTHING;
+WHERE perm_code IN ('EQP_READ','MODEL_READ','COMM_LOG_READ','AI_DOC_READ','AI_ADMIN_DOC_READ','DEPLOY_READ','AI_LOG_READ') ON CONFLICT DO NOTHING;
 -- 필드 차단 규칙은 0행에서 시작합니다(설계 4.7).
 DELETE FROM public.tc_ai_field_block;

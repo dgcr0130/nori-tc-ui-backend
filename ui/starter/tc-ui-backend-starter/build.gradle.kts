@@ -2,7 +2,7 @@
  * tc-ui-backend-starter
  *
  * 역할
- * - tc-ui-domain/core + 어댑터 4종을 apps/tc-ui-backend-app에 한 번에 조립합니다.
+ * - tc-ui-domain/core + 어댑터 7종을 apps/tc-ui-backend-app에 한 번에 조립합니다.
  * - AutoConfiguration을 통해 Spring 컨텍스트에 UI Backend 빈을 자동 등록합니다.
  *
  * 주요 구성 (Phase 7에서 구현)
@@ -13,7 +13,10 @@
  *         UiWebAdapterAutoConfiguration,
  *         UiKafkaAdapterAutoConfiguration,
  *         UiRedisAdapterAutoConfiguration,
- *         UiDbAdapterAutoConfiguration
+ *         UiDbAdapterAutoConfiguration,
+ *         UiLokiAdapterAutoConfiguration,
+ *         UiTempoAdapterAutoConfiguration,
+ *         UiGitlabAdapterAutoConfiguration
  *     })
  *   - resources/META-INF/spring/
  *       org.springframework.boot.autoconfigure.AutoConfiguration.imports 등록
@@ -24,7 +27,10 @@
  *           ├── tc-ui-web-adapter   (Spring Security + REST Controller)
  *           ├── tc-ui-kafka-adapter (Publisher + Subscriber)
  *           ├── tc-ui-db-adapter    (JPA Repository Port 구현)
- *           └── tc-ui-redis-adapter (Dual Redis Service)
+ *           ├── tc-ui-redis-adapter (Dual Redis Service)
+ *           ├── tc-ui-loki-adapter   (AI 서비스 로그 원천)
+ *           ├── tc-ui-tempo-adapter  (AI 분산 추적 원천)
+ *           └── tc-ui-gitlab-adapter (AI 소스 코드 원천)
  */
 
 plugins {
@@ -66,6 +72,9 @@ dependencies {
     implementation(project(":ui:adapter:tc-ui-kafka-adapter"))
     implementation(project(":ui:adapter:tc-ui-db-adapter"))
     implementation(project(":ui:adapter:tc-ui-redis-adapter"))
+    implementation(project(":ui:adapter:tc-ui-loki-adapter"))
+    implementation(project(":ui:adapter:tc-ui-tempo-adapter"))
+    implementation(project(":ui:adapter:tc-ui-gitlab-adapter"))
 
     /*
      * AutoConfiguration 클래스 컴파일 의존성

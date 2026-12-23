@@ -298,14 +298,18 @@ final class TcAiToolValues {
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("paramName", value.paramName());
         values.put("paramVersion", value.paramVersion());
-        // 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다.
-        if (value.paramName() != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(value.paramName().toLowerCase(Locale.ROOT))) {
-            values.put("valueOmissionReason", "비밀 파라미터 이름에 해당하여 값을 제외했습니다.");
-        } else values.put("paramValue", value.paramValue());
+        parameterValue(values, value.paramName(), value.paramValue());
         values.put("description", value.description());
         values.put("createdBy", value.createdBy());
         values.put("updatedAt", timestamp(value.updatedAt()));
         return values;
+    }
+
+    private static void parameterValue(final Map<String, Object> values, final String name, final String value) {
+        // 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다.
+        if (name != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(name.toLowerCase(Locale.ROOT))) {
+            values.put("valueOmissionReason", "비밀 파라미터 이름에 해당하여 값을 제외했습니다.");
+        } else values.put("paramValue", value);
     }
 
     private static Map<String, Object> parameterVersion(final UiEqpParamVersion value) {
@@ -613,7 +617,7 @@ final class TcAiToolValues {
     static Map<String, Object> parameter(final UiModelParam value) {
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("paramName", value.paramName());
-        values.put("paramValue", value.paramValue());
+        parameterValue(values, value.paramName(), value.paramValue());
         values.put("description", value.description());
         values.put("updatedAt", timestamp(value.updatedAt()));
         return values;

@@ -59,7 +59,8 @@ class TcAiAccessApprovalPostgresTest {
     private static final String ROW_A = flowRow(EQP, VERSION, 99000901L);
     private static final String MODEL_ROW = VERSION + ":secs-message:1";
     private static final String DIGEST = "d".repeat(64);
-    private static final Set<String> PERMISSIONS = Set.of("EQP_READ", "MODEL_READ", "COMM_LOG_READ", "AI_DOC_READ", "AI_ADMIN_DOC_READ");
+    private static final Set<String> PERMISSIONS = Set.of("EQP_READ", "MODEL_READ", "COMM_LOG_READ", "AI_DOC_READ", "AI_ADMIN_DOC_READ",
+            "DEPLOY_READ", "AI_LOG_READ");
     private static final AtomicInteger USER_LOADS = new AtomicInteger();
     private static final AtomicInteger PERMISSION_LOADS = new AtomicInteger();
     private static DriverManagerDataSource admin;
@@ -313,6 +314,23 @@ class TcAiAccessApprovalPostgresTest {
                 DIGEST, "0".repeat(64), end())));
         assertTrue(store.consumeQuery(new QueryUse(otherGrant.id(), "TC", SUBJECT, other.jobId(), DIGEST, tool.id(), EQP,
                 DIGEST, DIGEST, end())));
+    }
+
+    @Test void scopeAndServiceResourcesAreDecidedAndConsumedWithoutAModelVersion() {
+        assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW, Verdict.DENY, Verdict.DENY, Verdict.ALLOW, Verdict.ALLOW, Verdict.DENY),
+                store.checkCurrent(boundary("RESULT_READ",
+                        scope(TcAiPublicTool.OVERVIEW, "ALL", null, null), scope(TcAiPublicTool.OVERVIEW, "P3_TEST", null, null),
+                        scope(TcAiPublicTool.OVERVIEW, "P3_MISSING", null, null), scope(TcAiPublicTool.OVERVIEW, "all", null, null),
+                        scope(TcAiPublicTool.DEPLOYS, EQP, null, null), scope(TcAiPublicTool.LOG_ERRORS, "ALL", null, null),
+                        scope(TcAiPublicTool.LOG_ERRORS, "mes-backend", null, null))).verdicts());
+        for (var resource : List.of(scope(TcAiPublicTool.OVERVIEW, "P3_TEST", null, null), scope(TcAiPublicTool.DEPLOYS, "ALL", null, null),
+                scope(TcAiPublicTool.LOG_ERRORS, "tc-gateway", null, null))) {
+            var send = boundary("QUERY_SEND", resource);
+            var grant = store.approveSend(send);
+            assertEquals(List.of(Verdict.ALLOW), grant.verdicts());
+            assertTrue(store.consumeQuery(new QueryUse(grant.id(), "TC", SUBJECT, send.jobId(), DIGEST, resource.toolId(),
+                    resource.resourceId(), DIGEST, DIGEST, end())), resource.toolId());
+        }
     }
 
     @Test void userAndPermissionsLoadedOncePerDecision() {

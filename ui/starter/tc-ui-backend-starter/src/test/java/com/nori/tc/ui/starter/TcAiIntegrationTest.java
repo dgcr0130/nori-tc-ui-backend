@@ -74,7 +74,8 @@ class TcAiIntegrationTest {
     private static final Instant FROM = Instant.parse("2026-11-23T00:00:00Z");
     private static final String JOB = "12d55b20-b2e1-42d0-8e6f-fd151206f433";
     private static final Set<String> ALL = Set.of("EQP_READ", "MODEL_READ", "DLQ_READ", "COMM_LOG_READ",
-            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ");
+            "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ", "DEPLOY_READ", "AI_LOG_READ",
+            "AI_TRACE_READ", "AI_CODE_READ");
     private static final List<Path> TEMP_DIRECTORIES = new CopyOnWriteArrayList<>();
     @TempDir Path directory;
     private final TcAiReadPort db = mock(TcAiReadPort.class);
@@ -146,9 +147,10 @@ class TcAiIntegrationTest {
         Class<?>[] ownerImports = Stream.of(UiCoreModuleConfiguration.class, UiWebAdapterModuleConfiguration.class,
                         UiDbAdapterModuleConfiguration.class, UiRedisAdapterModuleConfiguration.class)
                 .flatMap(type -> Arrays.stream(type.getAnnotation(Import.class).value()))
-                .filter(type -> Set.of("TcAiReadService", "TcAiToolConfiguration", "TcAiIdentityResolver").contains(type.getSimpleName()))
+                .filter(type -> Set.of("TcAiReadService", "TcAiIdentityResolver").contains(type.getSimpleName())
+                        || type.getSimpleName().startsWith("TcAi") && type.getSimpleName().endsWith("ToolConfiguration"))
                 .toArray(Class<?>[]::new);
-        assertEquals(3, ownerImports.length);
+        assertEquals(10, ownerImports.length);
         assertThat(UiRedisAdapterModuleConfiguration.class.getAnnotation(Import.class).value())
                 .extracting(Class::getSimpleName).contains("TcAiRedisReadAdapter");
         assertThat(UiDbAdapterModuleConfiguration.class.getAnnotation(Import.class).value())
@@ -192,7 +194,7 @@ class TcAiIntegrationTest {
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
         assertTrue(registered.stream().allMatch(tool -> catalog.contract(tool) != null));
-        assertEquals(9, registered.size());
+        assertEquals(21, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
         assertEquals(5, results.size());

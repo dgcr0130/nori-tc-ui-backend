@@ -121,6 +121,24 @@ class TcAiContextToolsTest {
         preserve("model-flow", result);
     }
 
+    /** 브로커가 버릴 이름은 등록된 도구가 먼저 빼고 누락으로 알립니다. */
+    @Test void registeredFlowToolReportsNamesTheBrokerWouldDrop() {
+        linked(19);
+        permit(Map.of(31L, TcAiApprovalPort.FLOW_FIELDS));
+        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(
+                Optional.of(new UiMessageFlow(31,"token=fake","S6F11","E1",null,"{}","Collect","{}",List.of(),List.of())),
+                Optional.of(new UiMessageFlow(31,"WF=1","S6F11","E1",null,"{}","Collect","{}",List.of(),List.of())));
+        var tool = new TcAiToolConfiguration(mock(com.nori.tc.ui.core.ai.TcAiReadService.class), approvals).tcAiModelFlows(equipment, flows, approvals);
+        var dropped = tool.handler().handle(call("tc.model.flows", "7", Map.of("eqp", "ETC_001")));
+        assertEquals(AiToolResult.Status.PARTIAL, dropped.status());
+        assertEquals(List.of("publicProjection"), dropped.missingFields());
+        assertEquals(Map.of("identity", Map.of("messageName", "S6F11")), dropped.items().getFirst().values());
+        var shown = tool.handler().handle(call("tc.model.flows", "7", Map.of("eqp", "ETC_001")));
+        assertEquals(AiToolResult.Status.SUCCESS, shown.status());
+        assertEquals("ETC_001:model:19:flow:31", shown.items().getFirst().ref());
+        assertEquals(Map.of("identity", Map.of("workflowName", "WF=1", "messageName", "S6F11")), shown.items().getFirst().values());
+    }
+
     @Test void flowWithFortyCollectItemsFitsWithoutTruncationAndMarksMissingTriggerEvent() {
         var collect = IntStream.rangeClosed(1, 40).mapToObj(index -> {
             var row = new LinkedHashMap<String, Object>();

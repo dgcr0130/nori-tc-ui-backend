@@ -26,7 +26,7 @@ class TcAiRedisToolTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String APPROVED = "승인된 업무 자료";
     private final TcAiReadPort.RedisReads redis = mock(TcAiReadPort.RedisReads.class);
-    private final TcAiToolConfiguration tools = new TcAiToolConfiguration(
+    private final TcAiMessageToolConfiguration tools = new TcAiMessageToolConfiguration(
             new TcAiReadService(mock(TcAiReadPort.class), redis), new TcAiVisibleApprovals(Set.of(), null));
 
     @BeforeEach
@@ -58,8 +58,8 @@ class TcAiRedisToolTest {
                 first.values());
         var second = result.items().getLast();
         assertEquals(FROM, second.time());
-        assertEquals(Map.of("source", "business", "entry", Map.of("occurredAt", FROM.toString())), second.values());
-        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("g-key", "b-key", "UI_BACKEND", "S3F17", "값", "dlqId");
+        assertEquals(Map.of("source", "business", "entry", Map.of("occurredAt", FROM.toString(), "messageName", "S3F17")), second.values());
+        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("g-key", "b-key", "UI_BACKEND", "값", "dlqId");
         var gatewayText = TcAiToolValues.timedItem(gateway.publicRef(), TcAiToolValues.DLQ_TITLE, Map.of(),
                 TcAiToolValues.dlq(gateway), FROM).text();
         assertThat(gatewayText.lines().toList()).contains(
@@ -84,7 +84,7 @@ class TcAiRedisToolTest {
             assertEquals("comm:gateway:fixture", item.ref());
             assertEquals(FROM, item.time());
             assertEquals(APPROVED, item.text());
-            assertEquals(Map.of("occurredAt", "2026-11-23T00:00:00Z", "messageName", "S3F17"), item.values());
+            assertEquals(Map.of("source", "gateway", "occurredAt", "2026-11-23T00:00:00Z", "messageName", "S3F17"), item.values());
         });
         var item = TcAiToolValues.timedItem(gatewayLog.publicRef(), TcAiToolValues.COMM_LOG_TITLE,
                 TcAiToolValues.conditions(period()), TcAiToolValues.commLog(gatewayLog), FROM);

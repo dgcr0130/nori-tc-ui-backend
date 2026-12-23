@@ -4,6 +4,7 @@ import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
 import com.nori.tc.ui.core.port.db.TcAiDocumentScope;
 import com.nori.tc.ui.core.port.db.TcAiPublicTool;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool.ResourceKind;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
 import static com.nori.tc.ui.core.port.db.TcAiApprovalPort.flowRow;
@@ -152,14 +153,8 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (!policy.active() || !ceiling.containsAll(tool.permissions()) || !policy.codes().containsAll(tool.permissions())) {
                 return denied;
             }
-            Long version = null;
-            if (tool == TcAiPublicTool.SELF) {
-                if (!resource.equals("actor:" + subject)) return denied;
-            } else {
-                var equipment = evaluation.equipment(resource);
-                if (!equipment.exists() || tool == TcAiPublicTool.MODEL && equipment.version() == null) return denied;
-                if (tool == TcAiPublicTool.MODEL) version = equipment.version();
-            }
+            if (!evaluation.resourceAllowed(tool, resource)) return denied;
+            Long version = tool.resourceKind() == ResourceKind.MODEL_BOUND ? evaluation.equipment(resource).version() : null;
             var visible = new HashSet<>(tool.fields());
             visible.removeAll(policy.blocked(tool.id()));
             T result = read.apply(new PublicAccess(visible, policy.codes(), version));
@@ -168,7 +163,8 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
     }
 
     private static boolean modelBound(String toolId) {
-        return FLOW_TOOL.equals(toolId) || TcAiPublicTool.MODEL.id().equals(toolId);
+        var tool = TcAiPublicTool.find(toolId);
+        return tool != null && tool.resourceKind() == ResourceKind.MODEL_BOUND;
     }
 
     /** 한 판정(한 트랜잭션·공유 정책 잠금) 안에서만 쓰는 적재 결과입니다. 판정 간 공유하지 않습니다. */
@@ -176,6 +172,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         private final String subject;
         private final Policy policy;
         private final Map<String, Equipment> equipment = new HashMap<>();
+        private final Map<String, Boolean> lines = new HashMap<>();
         private final Map<List<Long>, Boolean> flows = new HashMap<>();
 
         private Evaluation(String subject) {
@@ -199,21 +196,36 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (tool == null) return false;
             if (scope.fieldId() != null && (!tool.fields().contains(scope.fieldId())
                     || policy.blocked(tool.id()).contains(scope.fieldId()))) return false;
+            if (!resourceAllowed(tool, scope.resourceId())) return false;
             return switch (tool) {
-                case SELF -> scope.resourceId().equals("actor:" + subject)
-                        && (scope.rowId() == null || scope.rowId().equals(scope.resourceId()));
+                case SELF -> scope.rowId() == null || scope.rowId().equals(scope.resourceId());
                 case FLOWS -> flowAllowed(scope);
-                case MODEL -> {
-                    Long version = equipment(scope.resourceId()).version();
-                    yield version != null && (scope.rowId() == null || modelRow(version, scope.rowId()));
-                }
-                default -> equipment(scope.resourceId()).exists();
+                case MODEL -> scope.rowId() == null || modelRow(equipment(scope.resourceId()).version(), scope.rowId());
+                default -> true;
             };
+        }
+
+        /** 범위 판정과 공개 조회가 함께 쓰는 자원 종류별 판정입니다. */
+        private boolean resourceAllowed(TcAiPublicTool tool, String resource) {
+            ResourceKind kind = tool.resourceKind();
+            return kind.wellFormed(resource) && switch (kind) {
+                case ACTOR -> resource.equals("actor:" + subject);
+                case EQUIPMENT -> equipment(resource).exists();
+                case MODEL_BOUND -> equipment(resource).version() != null;
+                case LINE_SCOPE -> resource.equals(TcAiPublicTool.ALL) || lineExists(resource);
+                case EQUIPMENT_SCOPE -> resource.equals(TcAiPublicTool.ALL) || equipment(resource).exists();
+                case SERVICE, TRACE, SYMBOL -> true;
+            };
+        }
+
+        /** 비활성 라인에도 설비가 연결되어 있을 수 있으므로 활성 여부는 판정하지 않습니다. */
+        private boolean lineExists(String lineCode) {
+            return lines.computeIfAbsent(lineCode, code -> Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM public.tc_line WHERE line_code = ?)", Boolean.class, code)));
         }
 
         private boolean flowAllowed(Scope scope) {
             Long version = equipment(scope.resourceId()).version();
-            if (version == null) return false;
             if (scope.rowId() == null) return scope.fieldId() == null;
             String prefix = scope.resourceId() + ":model:" + version + ":flow:";
             if (!scope.rowId().startsWith(prefix)) return false;
