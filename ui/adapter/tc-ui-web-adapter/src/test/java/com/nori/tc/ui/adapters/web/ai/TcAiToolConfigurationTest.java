@@ -43,9 +43,16 @@ class TcAiToolConfigurationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String REGISTRATION_TOOL = "tc.eqp.readRegistration";
     private static final String APPROVED = "승인된 업무 자료";
-    /** {@link #registrationDetail}의 설비에서 하위 묶음을 뺀 계약 필드입니다. */
-    private static final Map<String, Object> REGISTERED = Map.of("appliedParamVersion", "26.11.24.0001", "commInterface", "SECS",
+    /** {@link #registrationDetail}의 설비에서 하위 묶음과 적용 버전을 뺀 계약 필드입니다. */
+    private static final Map<String, Object> EQUIPMENT = Map.of("commInterface", "SECS",
             "commMode", "ACTIVE", "enabled", true, "eqpIp", "10.0.0.25", "eqpPort", 5000, "isDev", false, "routePartition", 1);
+    /** {@link #registrationDetail}의 등록 정보 전체이며, SECS 설비라 SOCKET·PLC 묶음이 없습니다. */
+    private static final Map<String, Object> REGISTERED = with(EQUIPMENT, Map.of("appliedParamVersion", "26.11.24.0001",
+            "model", Map.of("modelName", "PHOTO_MODEL", "modelVersion", "v3", "status", "OPERATE"),
+            "hsms", Map.of("deviceId", 101, "t3Timeout", 45, "t5Timeout", 10, "t6Timeout", 5, "t7Timeout", 10, "t8Timeout", 5,
+                    "linkTestEnabled", true, "linkTestInterval", 30, "maxMsgBytes", 1048576L),
+            "logPolicy", Map.of("logLevel", "DEBUG", "logRetentionDays", 14, "logPath", "/logs/photo"),
+            "gatewayJar", Map.of("jarFileName", "photo-gateway.jar"), "businessJar", Map.of("jarFileName", "photo-business.jar")));
     private final TcAiReadPort port = mock(TcAiReadPort.class);
     private final EqpManagementService management = mock(EqpManagementService.class);
     private final TcAiToolConfiguration configuration = new TcAiToolConfiguration(new TcAiReadService(port, mock(TcAiReadPort.RedisReads.class)),
@@ -111,8 +118,8 @@ class TcAiToolConfigurationTest {
         values.put("paramName", "");
         values.put("paramValue", "\\");
         values.put("description", "{}");
-        values.put("logPath", " ");
-        values.put("charset", "UTF-8");
+        values.put("reasonMessage", " ");
+        values.put("socketType", "UTF-8");
         values.put("mesMessage", "첫\r\n\u0085\u2028\u2029둘");
         values.put("messageName", "😀");
         values.put("maker", "𐐀");
@@ -128,8 +135,8 @@ class TcAiToolConfigurationTest {
                 "파라미터 이름(paramName): 빈 문자열(\"\")",
                 "파라미터 값(paramValue): 글자·숫자 없는 문자열 \"\\\"(1자)",
                 "설명(description): 글자·숫자 없는 문자열 \"{}\"(2자)",
-                "로그 경로(logPath): 글자·숫자 없는 문자열 \" \"(1자)",
-                "문자 인코딩(charset): UTF-8",
+                "실패 사유 메시지(reasonMessage): 글자·숫자 없는 문자열 \" \"(1자)",
+                "소켓 유형(socketType): UTF-8",
                 "MES 메시지(mesMessage): 첫 둘",
                 "메시지 이름(messageName): 글자·숫자 없는 문자열 \"😀\"(1자)",
                 "제조사(maker): 𐐀"), item.text());
@@ -140,11 +147,11 @@ class TcAiToolConfigurationTest {
     void scalarListsPutCountAndFormattedValuesOnOneLine() {
         var values = new LinkedHashMap<String, Object>();
         values.put("permissionCodes", List.of("A", "B", "C"));
-        values.put("enabledPollGroups", Arrays.asList(null, "{}"));
+        values.put("activeWorks", Arrays.asList(null, "{}"));
         assertEquals(String.join("\n",
                 "[표기 시험]",
                 "실효 권한 코드(permissionCodes) 3건: A, B, C",
-                "활성 폴링 그룹(enabledPollGroups) 2건: 미등록, 글자·숫자 없는 문자열 \"{}\"(2자)"),
+                "진행 작업(activeWorks) 2건: 미등록, 글자·숫자 없는 문자열 \"{}\"(2자)"),
                 TcAiToolValues.item("fixture", "표기 시험", Map.of(), values).text());
     }
 
@@ -347,14 +354,14 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void longParameterValueIsShortenedAndSecretNamedValueIsOmitted() {
+    void longParameterValueIsShortenedAndSecretNamedValueIsPrivate() {
         var longRow = new UiModelParam(1, 3, "P", "😀".repeat(4001), null, TIME);
         var secretRow = new UiModelParam(2, 3, "Password", "FAKE_SECRET_VALUE", null, TIME);
         when(port.readModels("EQP")).thenReturn(List.of(new ModelFacts(model(3, null), List.of(longRow, secretRow), List.of(), List.of(), List.of())));
         var root = envelope(models(Map.of("eqp", "EQP")));
         assertEquals("SUCCESS", root.get("status").asString());
         assertEquals("😀".repeat(1992) + "…(이하 생략)", root.at("/data/items/1/values/row/paramValue").asString());
-        assertEquals("{\"paramName\":\"Password\"}", root.at("/data/items/2/values/row").toString());
+        assertEquals("{\"paramName\":\"Password\",\"paramValue\":\"[비공개]\"}", root.at("/data/items/2/values/row").toString());
         assertThat(root.toString()).doesNotContain("FAKE_SECRET_VALUE");
     }
 
@@ -448,15 +455,8 @@ class TcAiToolConfigurationTest {
             assertEquals(APPROVED, item.text());
             assertEquals(REGISTERED, item.values());
         });
-        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("PHOTO_MODEL", "LINE_BASED", "MODBUS_TCP",
-                "/logs/photo", "GAS_FLOW", "125 sccm", "등록 버전 설명", "LP01", "photo-gateway.jar", "photo-business.jar");
-        var rawLines = TcAiToolValues.registration("PHOTO_001", detail, Map.of("eqp", "PHOTO_001"),
-                        new TcAiReadService.RegistrationLine(TcAiReadService.LineStatus.UNASSIGNED, null))
-                .stream().flatMap(item -> item.text().lines()).toList();
-        assertThat(rawLines).contains(
-                "T3 타임아웃 초(t3Timeout): 45", "T5 타임아웃 초(t5Timeout): 10", "T6 타임아웃 초(t6Timeout): 5",
-                "T7 타임아웃 초(t7Timeout): 10", "T8 타임아웃 초(t8Timeout): 5", "링크 테스트 간격 초(linkTestInterval): 30",
-                "하트비트 간격(heartbeatInterval): 20", "읽기 타임아웃(readTimeout): 31", "쓰기 타임아웃(writeTimeout): 32");
+        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("LINE_BASED", "MODBUS_TCP",
+                "GAS_FLOW", "125 sccm", "등록 버전 설명", "LP01");
         assertRegistrationEnvelopeKeepsEveryItem(result);
         verify(management).getManageDetail("PHOTO_001");
         verifyNoMoreInteractions(management);
@@ -465,68 +465,15 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void appliedStateUsesExactVersionMatchAndAccountsForMissingEquipmentVersion() {
-        assertEquals("적용 중", TcAiToolValues.appliedState("V1", "V1"));
-        assertEquals("미적용", TcAiToolValues.appliedState("v1", "V1"));
-        assertEquals("미적용", TcAiToolValues.appliedState("V1 ", "V1"));
-        assertEquals("미적용", TcAiToolValues.appliedState(null, "V1"));
+    void onlyTheExactEquipmentVersionIsCurrentlyApplied() {
+        assertTrue(TcAiToolValues.currentlyApplied("V1", "V1"));
+        assertFalse(TcAiToolValues.currentlyApplied("v1", "V1"));
+        assertFalse(TcAiToolValues.currentlyApplied("V1 ", "V1"));
+        assertFalse(TcAiToolValues.currentlyApplied(null, "V1"));
         for (String version : Arrays.asList(null, "", " \t")) {
-            assertEquals("미적용(설비 적용 파라미터 버전 없음)", TcAiToolValues.appliedState("V1", version));
+            assertFalse(TcAiToolValues.currentlyApplied("V1", version));
+            assertFalse(TcAiToolValues.currentlyApplied(version, version));
         }
-    }
-
-    @Test
-    void appliedStateIsInsertedAfterVersionInACopyAndRequiresAnUnannotatedVersionedRow() {
-        var original = new LinkedHashMap<String, Object>();
-        original.put("paramName", "GAS_FLOW");
-        original.put("paramVersion", "V1");
-        original.put("paramValue", null);
-        var row = TcAiToolValues.withAppliedState(original, "V1");
-        assertInstanceOf(LinkedHashMap.class, row);
-        assertNotSame(original, row);
-        assertEquals(List.of("paramName", "paramVersion", "currentlyApplied", "paramValue"), List.copyOf(row.keySet()));
-        assertEquals("적용 중", row.get("currentlyApplied"));
-        assertEquals(List.of("paramName", "paramVersion", "paramValue"), List.copyOf(original.keySet()));
-        var unchanged = new LinkedHashMap<>(row);
-        unchanged.remove("currentlyApplied");
-        assertEquals(original, unchanged);
-        assertTrue(assertThrows(IllegalStateException.class,
-                () -> TcAiToolValues.withAppliedState(Map.of(), "V1")).getMessage().contains("paramVersion"));
-        assertTrue(assertThrows(IllegalStateException.class,
-                () -> TcAiToolValues.withAppliedState(row, "V1")).getMessage().contains("currentlyApplied"));
-    }
-
-    @Test
-    void registrationShowsAppliedStateOnBothParameterRowsAndVersionRows() {
-        var detail = registrationDetail(List.of());
-        String applied = detail.eqp().appliedParamVersion();
-        String inactive = "26.11.23.0001";
-        var parameters = List.of(registrationParameter(81, "GAS_FLOW", "125 sccm"),
-                new UiEqpParam(82, 25, "GAS_FLOW", inactive, "100 sccm", null, null, TIME));
-        var versions = List.of(detail.paramVersionMetas().getFirst(),
-                new UiEqpParamVersion(92, 25, inactive, "이전 버전", TIME, TIME, null, null));
-        var snapshot = new EqpManagementSnapshot(
-                detail.eqp(), null, null, null, null, null, null, null, List.of(), parameters, versions, null, null);
-        var items = TcAiToolValues.registration("PHOTO_001", snapshot, Map.of("eqp", "PHOTO_001"),
-                new TcAiReadService.RegistrationLine(TcAiReadService.LineStatus.UNASSIGNED, null));
-        for (var item : items) {
-            switch (item.ref()) {
-                case "PHOTO_001:parameter:81", "PHOTO_001:parameter-version:91" -> {
-                    assertEquals("적용 중", item.values().get("currentlyApplied"));
-                    assertThat(item.text().lines().toList()).containsSequence(
-                            "버전(paramVersion): " + applied, "현재 적용 여부(currentlyApplied): 적용 중");
-                }
-                case "PHOTO_001:parameter:82", "PHOTO_001:parameter-version:92" -> {
-                    assertEquals("미적용", item.values().get("currentlyApplied"));
-                    assertThat(item.text().lines().toList()).containsSequence(
-                            "버전(paramVersion): " + inactive, "현재 적용 여부(currentlyApplied): 미적용");
-                }
-                default -> assertFalse(item.values().containsKey("currentlyApplied"));
-            }
-        }
-        assertThat(items.stream().map(AiToolItem::ref).toList()).contains(
-                "PHOTO_001:parameter:81", "PHOTO_001:parameter:82",
-                "PHOTO_001:parameter-version:91", "PHOTO_001:parameter-version:92");
     }
 
     @Test
@@ -537,7 +484,7 @@ class TcAiToolConfigurationTest {
         var result = registration(Map.of("eqp", "PHOTO_001"));
         assertEquals(AiToolResult.Status.SUCCESS, result.status());
         assertTrue(result.missingFields().isEmpty());
-        assertEquals(REGISTERED, result.items().getFirst().values());
+        assertEquals(EQUIPMENT, result.items().getFirst().values());
         assertRegistrationEnvelopeKeepsEveryItem(result);
         verify(management).getManageDetail("PHOTO_001");
         verify(port, atLeastOnce()).readLine(2);
@@ -598,7 +545,7 @@ class TcAiToolConfigurationTest {
             var result = registration(Map.of("eqp", eqp));
             assertEquals(AiToolResult.Status.SUCCESS, result.status());
             assertEquals(eqp, result.items().getFirst().ref());
-            assertEquals(without(REGISTERED, "appliedParamVersion"), result.items().getFirst().values());
+            assertEquals(EQUIPMENT, result.items().getFirst().values());
             verify(management).getManageDetail(eqp);
         }
         verify(port, atLeastOnce()).readLine(2);
@@ -642,25 +589,6 @@ class TcAiToolConfigurationTest {
     }
 
     @Test
-    void registrationPagesRepeatOnlyTheColumnRowLabelWhenSplittingALongCell() {
-        String header = "[등록 시험]\n조회 조건 > 설비(eqp): EQP";
-        String rowLabel = "진행 작업 1: ";
-        String cell = "X: " + "가".repeat(4100);
-        var values = Map.<String, Object>of("activeWorks", List.of(Map.of("description", cell)));
-        var items = new ArrayList<AiToolItem>();
-        TcAiToolValues.registrationSection(items, "fixture", "등록 시험", Map.of("eqp", "EQP"), values);
-        int firstCellLength = 4000 - header.length() - 1 - rowLabel.length();
-        assertEquals(List.of("fixture", "fixture:part:2", "fixture:part:3"), items.stream().map(AiToolItem::ref).toList());
-        assertEquals(List.of(header + "\n진행 작업(activeWorks): 1건\n진행 작업 열: 설명(description)",
-                        header + "\n" + rowLabel + cell.substring(0, firstCellLength),
-                        header + "\n" + rowLabel + cell.substring(firstCellLength)),
-                items.stream().map(AiToolItem::text).toList());
-        assertEquals(values, items.getFirst().values());
-        assertEquals(Map.of(), items.get(1).values());
-        assertEquals(Map.of(), items.get(2).values());
-    }
-
-    @Test
     void registrationOmitsSecretNamedParameterValuesAndJarBinaryPayloads() {
         var secrets = List.of("PASSWORD_ONLY_MARKER", "TOKEN_ONLY_MARKER", "PRIVATE_KEY_ONLY_MARKER",
                 "JAR_PRIVATE_CONTENT_MARKER");
@@ -692,7 +620,7 @@ class TcAiToolConfigurationTest {
             assertEquals("PHOTO_001", item.ref());
             assertEquals(without(REGISTERED, "eqpIp"), item.values());
         });
-        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("10.0.0.25", "PHOTO_MODEL", "eqpIp");
+        assertThat(JSON.writeValueAsString(result.items())).doesNotContain("10.0.0.25", "eqpIp");
     }
 
     private AiToolResult registration(Map<String, Object> arguments) {
@@ -755,6 +683,12 @@ class TcAiToolConfigurationTest {
 
     private static UiEqpParam registrationParameter(long key, String name, String value) {
         return new UiEqpParam(key, 25, name, "26.11.24.0001", value, "파라미터 설명", "fixture-creator", TIME);
+    }
+
+    private static Map<String, Object> with(Map<String, Object> values, Map<String, Object> added) {
+        var copy = new HashMap<>(values);
+        copy.putAll(added);
+        return copy;
     }
 
     private static Map<String, Object> without(Map<String, Object> values, String key) {

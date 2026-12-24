@@ -1,12 +1,13 @@
 package com.nori.tc.ui.adapters.web.ai;
 
 import com.nori.ai.integration.api.AiToolItem;
+import com.nori.tc.ui.adapters.web.controller.support.EqpControllerResponseSupport;
 import com.nori.tc.ui.core.eqp.EqpManagementSnapshot;
+import com.nori.tc.ui.domain.common.model.UiProtocolType;
 import com.nori.tc.ui.domain.eqp.UiEqp;
 import com.nori.tc.ui.domain.eqp.UiEqpHsms;
 import com.nori.tc.ui.domain.eqp.UiEqpLogPolicy;
 import com.nori.tc.ui.domain.eqp.UiEqpParam;
-import com.nori.tc.ui.domain.eqp.UiEqpParamVersion;
 import com.nori.tc.ui.domain.eqp.UiEqpPlc;
 import com.nori.tc.ui.domain.eqp.UiEqpPortStatus;
 import com.nori.tc.ui.domain.eqp.UiEqpSocket;
@@ -17,6 +18,7 @@ import com.nori.tc.ui.domain.model.UiModelParam;
 import com.nori.tc.ui.domain.model.UiModelSecsMessage;
 import com.nori.tc.ui.domain.model.UiModelSocketMessage;
 import com.nori.tc.ui.domain.model.UiModelMesMessage;
+import com.nori.tc.ui.core.ai.TcAiReadPort.LineFacts;
 import com.nori.tc.ui.core.ai.TcAiReadPort.Lot;
 import com.nori.tc.ui.core.ai.TcAiReadPort.Work;
 import com.nori.tc.ui.core.ai.TcAiRedisFacts.BusinessEntry;
@@ -31,6 +33,8 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -51,8 +55,6 @@ final class TcAiToolValues {
     static final String MODEL_TITLE = "모델 정의";
     static final String DLQ_TITLE = "DLQ 데드레터 큐 목록 항목";
     static final String COMM_LOG_TITLE = "통신 로그";
-    static final String PARAMETER_TITLE = "설비 파라미터";
-    static final String PARAMETER_VERSION_TITLE = "설비 파라미터 버전";
     private static final Map<String, String> DETAIL_TITLES = Map.of(
             "model-parameter", "모델 파라미터",
             "secs-message", "SECS 메시지 정의",
@@ -60,8 +62,11 @@ final class TcAiToolValues {
             "mes-message", "MES 메시지 정의");
     private static final List<String> CONDITION_KEYS = List.of("eqp", "from", "to");
     private static final String CONDITIONS = "조회 조건";
-    private static final int REGISTRATION_TEXT_LIMIT = 4000;
+    /** 체크아웃한 파라미터의 편집 중인 행에 붙는 버전 이름입니다. */
+    private static final String EDIT_PARAM_VERSION = "EDIT";
     private static final Set<String> SECRET_REGISTRATION_PARAMETER_NAMES = Set.of("password", "api_token", "private_key");
+    /** 비밀 이름 파라미터에 값이 있음을 알리되 실제 값은 내보내지 않는 표시입니다. */
+    private static final String SECRET_VALUE = "[비공개]";
     /** 키가 원천 자료에서 정해지는 맵이라 이름표 대신 원래 키를 씁니다. */
     private static final String RAW_KEY_MAP = "tags";
     private static final Map<String, String> LABELS = Map.ofEntries(
@@ -86,8 +91,6 @@ final class TcAiToolValues {
             Map.entry("completedCycleCount", "완료 반복 수"), Map.entry("erroredCycleCount", "오류 반복 수"),
             Map.entry("association", "대상 연결 관측"), Map.entry("catalogCount", "카탈로그 항목 수"),
             Map.entry("eqp", "설비"), Map.entry("from", "시작 시각"), Map.entry("to", "종료 시각"),
-            Map.entry("lineStatus", "라인 관계"), Map.entry("lineCode", "라인 코드"),
-            Map.entry("lineName", "라인 이름"), Map.entry("lineActive", "라인 활성 여부"),
             Map.entry("observationStatus", "연결 관측 확인"),
             Map.entry("source", "출처"), Map.entry("entry", "내용"), Map.entry("row", "내용"),
             Map.entry("detailType", "상세 종류"), Map.entry("occurredAt", "발생 시각"),
@@ -125,120 +128,66 @@ final class TcAiToolValues {
             Map.entry("runtimeState", "실시간 상태"), Map.entry("activeWorks", "진행 작업"),
             Map.entry("lotStatus", "LOT 상태"), Map.entry("currentLot", "현재 LOT"),
             Map.entry("controlState", "제어 상태"), Map.entry("eqpState", "설비 상태"),
-            Map.entry("connectionState", "연결 상태"), Map.entry("desiredState", "연결 의도"),
-            Map.entry("deviceId", "장치 ID"), Map.entry("t3Timeout", "T3 타임아웃 초"),
-            Map.entry("t5Timeout", "T5 타임아웃 초"), Map.entry("t6Timeout", "T6 타임아웃 초"),
-            Map.entry("t7Timeout", "T7 타임아웃 초"), Map.entry("t8Timeout", "T8 타임아웃 초"),
-            Map.entry("linkTestEnabled", "링크 테스트 사용 여부"), Map.entry("linkTestInterval", "링크 테스트 간격 초"),
-            Map.entry("maxMsgBytes", "최대 메시지 바이트"), Map.entry("socketProtocolType", "소켓 프로토콜 유형"),
-            Map.entry("charset", "문자 인코딩"), Map.entry("heartbeatEnabled", "하트비트 사용 여부"),
-            Map.entry("heartbeatInterval", "하트비트 간격"), Map.entry("readTimeout", "읽기 타임아웃"),
-            Map.entry("writeTimeout", "쓰기 타임아웃"), Map.entry("maxFrameSizeBytes", "최대 프레임 바이트"),
-            Map.entry("keepAliveEnabled", "연결 유지 사용 여부"), Map.entry("plcProtocol", "PLC 프로토콜"),
-            Map.entry("transport", "전송 방식"), Map.entry("unitId", "유닛 ID"),
-            Map.entry("pollTimeoutMs", "폴링 타임아웃 밀리초"), Map.entry("reconnectMaxRetries", "최대 재연결 시도 횟수"),
-            Map.entry("enabledPollGroups", "활성 폴링 그룹"), Map.entry("version", "버전"),
-            Map.entry("logLevel", "로그 레벨"), Map.entry("logRetentionDays", "로그 보관 일수"), Map.entry("logPath", "로그 경로"),
-            Map.entry("eqpParamKey", "설비 파라미터 키"), Map.entry("paramVersion", "버전"),
-            Map.entry("currentlyApplied", "현재 적용 여부"),
-            Map.entry("eqpParamVersionKey", "설비 파라미터 버전 키"), Map.entry("versionDescription", "설명"),
-            Map.entry("eqpPortStatusKey", "설비 포트 키"), Map.entry("portId", "포트 ID"),
-            Map.entry("portType", "포트 유형"), Map.entry("portState", "포트 상태"),
-            Map.entry("carrierType", "캐리어 유형"), Map.entry("carrierState", "캐리어 상태"),
-            Map.entry("jarFileName", "JAR 파일명"), Map.entry("valueOmissionReason", "값 제외 사유"));
+            Map.entry("connectionState", "연결 상태"), Map.entry("desiredState", "연결 의도"));
 
     private TcAiToolValues() {}
 
-    static List<AiToolItem> registration(final String eqp, final EqpManagementSnapshot snapshot,
-                                         final Map<String, Object> conditions,
-                                         final RegistrationLine line) {
-        List<AiToolItem> items = new ArrayList<>();
-        registrationSection(items, eqp, "설비 등록 정보", conditions, eqp(snapshot.eqp()));
-        Map<String, Object> lineValues = new LinkedHashMap<>();
-        lineValues.put("lineStatus", switch (line.status()) {
-            case RESOLVED -> "조회됨";
-            case UNASSIGNED -> "관계 미지정";
-            case NOT_FOUND -> "지정 라인 행 없음";
-        });
-        lineValues.put("lineCode", line.line() == null ? null : line.line().lineCode());
-        lineValues.put("lineName", line.line() == null ? null : line.line().lineName());
-        lineValues.put("lineActive", line.line() == null ? null : line.line().active());
-        registrationSection(items, eqp + ":line", "등록 라인", conditions, lineValues);
-        if (snapshot.model() != null) registrationSection(items, eqp + ":model", "등록 모델", conditions, model(snapshot.model()));
-        if (snapshot.hsms() != null) registrationSection(items, eqp + ":hsms", "HSMS 통신 설정", conditions, hsms(snapshot.hsms()));
-        if (snapshot.socket() != null) registrationSection(items, eqp + ":socket", "SOCKET 통신 설정", conditions, socket(snapshot.socket()));
-        if (snapshot.plc() != null) registrationSection(items, eqp + ":plc", "PLC 통신 설정", conditions, plc(snapshot.plc()));
-        if (snapshot.logPolicy() != null) registrationSection(items, eqp + ":log-policy", "로그 정책", conditions, logPolicy(snapshot.logPolicy()));
-        String appliedParamVersion = snapshot.eqp().appliedParamVersion();
-        for (var row : snapshot.params()) registrationSection(items, eqp + ":parameter:" + row.eqpParamKey(),
-                PARAMETER_TITLE, conditions, withAppliedState(parameter(row), appliedParamVersion));
-        for (var row : snapshot.paramVersionMetas()) registrationSection(items, eqp + ":parameter-version:" + row.eqpParamVersionKey(),
-                PARAMETER_VERSION_TITLE, conditions, withAppliedState(parameterVersion(row), appliedParamVersion));
-        for (var row : snapshot.portStatuses()) registrationSection(items, eqp + ":port:" + row.eqpPortStatusKey(),
-                "설비 포트", conditions, port(row));
-        if (snapshot.gatewayJar() != null) registrationSection(items, eqp + ":gateway-jar", "Gateway JAR 등록 정보", conditions, gatewayJar(snapshot.gatewayJar()));
-        if (snapshot.businessJar() != null) registrationSection(items, eqp + ":business-jar", "Business JAR 등록 정보", conditions, businessJar(snapshot.businessJar()));
-        return List.copyOf(items);
-    }
-
-    /** 업무 서버는 설비 적용 버전이 지정된 경우에만 같은 버전의 파라미터를 적용합니다. */
-    static String appliedState(final String rowParamVersion, final String eqpAppliedParamVersion) {
-        if (eqpAppliedParamVersion == null || eqpAppliedParamVersion.isBlank()) {
-            return "미적용(설비 적용 파라미터 버전 없음)";
-        }
-        return eqpAppliedParamVersion.equals(rowParamVersion) ? "적용 중" : "미적용";
-    }
-
-    static Map<String, Object> withAppliedState(final Map<String, Object> rowValues, final String eqpAppliedParamVersion) {
-        if (!rowValues.containsKey("paramVersion")) throw new IllegalStateException("파라미터 행에 paramVersion 키가 없습니다.");
-        if (rowValues.containsKey("currentlyApplied")) throw new IllegalStateException("파라미터 행에 currentlyApplied 키가 이미 있습니다.");
-        Map<String, Object> values = new LinkedHashMap<>();
-        rowValues.forEach((key, value) -> {
-            values.put(key, value);
-            if ("paramVersion".equals(key)) {
-                values.put("currentlyApplied", appliedState((String) value, eqpAppliedParamVersion));
-            }
-        });
+    /** 설비가 쓰지 않는 통신 방식의 설정과 등록되지 않은 묶음은 키를 넣지 않습니다. */
+    static Map<String, Object> registration(final EqpManagementSnapshot snapshot, final RegistrationLine line) {
+        UiProtocolType comm = snapshot.eqp().commInterface();
+        Map<String, Object> values = eqp(snapshot.eqp());
+        // 화면은 저장된 적용 버전이 실제 파라미터 버전에 없으면 미적용으로 보여 줍니다.
+        values.put("appliedParamVersion", EqpControllerResponseSupport.toManageDetailResponse(snapshot).appliedParamVersion());
+        if (line.line() != null) values.put("line", line(line.line()));
+        if (snapshot.model() != null) values.put("model", model(snapshot.model()));
+        if (comm == UiProtocolType.SECS && snapshot.hsms() != null) values.put("hsms", hsms(snapshot.hsms()));
+        if (comm == UiProtocolType.SOCKET && snapshot.socket() != null) values.put("socket", socket(snapshot.socket()));
+        if (comm == UiProtocolType.PLC && snapshot.plc() != null) values.put("plc", plc(snapshot.plc()));
+        if (snapshot.logPolicy() != null) values.put("logPolicy", logPolicy(snapshot.logPolicy()));
+        if (snapshot.gatewayJar() != null) values.put("gatewayJar", gatewayJar(snapshot.gatewayJar()));
+        if (snapshot.businessJar() != null) values.put("businessJar", businessJar(snapshot.businessJar()));
         return values;
     }
 
-    /** 구획·행을 먼저 나누고, 한 필드도 상한을 넘으면 이름표를 반복해 원문을 모두 보존합니다. */
-    static void registrationSection(final List<AiToolItem> items, final String ref, final String title,
-                                            final Map<String, Object> conditions, final Map<String, Object> values) {
-        String header = text(title, conditions, Map.of());
-        int lineCapacity = REGISTRATION_TEXT_LIMIT - header.codePointCount(0, header.length()) - 1;
-        List<String> lines = new ArrayList<>();
-        fields("", values, false, lines);
-        StringBuilder page = new StringBuilder(header);
-        int part = 1;
-        for (String line : lines) {
-            int valueStart = line.indexOf(": ") + 2;
-            String prefix = line.substring(0, valueStart);
-            String value = line.substring(valueStart);
-            int valueCapacity = lineCapacity - prefix.codePointCount(0, prefix.length());
-            if (valueCapacity <= 0) throw new IllegalStateException("등록 정보 이름표가 본문 상한을 초과합니다.");
-            int start = 0;
-            int remaining = value.codePointCount(0, value.length());
-            do {
-                int count = Math.min(valueCapacity, remaining);
-                int end = value.offsetByCodePoints(start, count);
-                String fragment = prefix + value.substring(start, end);
-                if (page.codePointCount(0, page.length()) + 1 + fragment.codePointCount(0, fragment.length()) > REGISTRATION_TEXT_LIMIT) {
-                    registrationPage(items, ref, part++, page.toString(), values);
-                    page = new StringBuilder(header);
-                }
-                page.append('\n').append(fragment);
-                start = end;
-                remaining -= count;
-            } while (remaining > 0);
-        }
-        registrationPage(items, ref, part, page.toString(), values);
+    /** 응답 상한을 넘으면 뒤가 잘리므로 적용 중인 버전, 최신 버전 순으로 두고 편집 중인 행은 맨 뒤에 둡니다. */
+    static List<AiToolItem> parameters(final EqpManagementSnapshot snapshot) {
+        String applied = snapshot.eqp().appliedParamVersion();
+        // 화면의 버전 목록처럼 생성 시각의 역순이며, 생성 시각이 없는 이전 버전은 버전 이름의 역순으로 뒤에 둡니다.
+        Map<String, OffsetDateTime> createdAt = new HashMap<>();
+        snapshot.paramVersionMetas().forEach(version -> createdAt.put(version.paramVersion(), version.createdAt()));
+        return snapshot.params().stream()
+                .sorted(Comparator.comparing((UiEqpParam row) -> !currentlyApplied(row.paramVersion(), applied))
+                        .thenComparing(row -> EDIT_PARAM_VERSION.equals(row.paramVersion()))
+                        .thenComparing(row -> createdAt.get(row.paramVersion()), Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(UiEqpParam::paramVersion, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(UiEqpParam::paramName, Comparator.nullsLast(String::compareToIgnoreCase)))
+                .map(row -> {
+                    Map<String, Object> values = parameter(row);
+                    values.put("currentlyApplied", currentlyApplied(row.paramVersion(), applied));
+                    return TcAiToolResults.item(snapshot.eqp().eqpId() + ":parameter:" + row.eqpParamKey(), values, null);
+                }).toList();
     }
 
-    private static void registrationPage(final List<AiToolItem> items, final String ref, final int part,
-                                         final String text, final Map<String, Object> values) {
-        // 원천 값은 첫 항목에만 두어 분할 때문에 같은 파라미터 행이 중복된 것으로 보이지 않게 합니다.
-        items.add(new AiToolItem(part == 1 ? ref : ref + ":part:" + part, text, part == 1 ? values : Map.of(), null));
+    /** 포트 ID는 문자열이므로 2가 10보다 앞에 오도록 길이를 먼저 비교합니다. */
+    static List<AiToolItem> ports(final EqpManagementSnapshot snapshot) {
+        return snapshot.portStatuses().stream()
+                .sorted(Comparator.comparing(UiEqpPortStatus::portId, Comparator.nullsLast(
+                        Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder()))))
+                .map(row -> TcAiToolResults.item(snapshot.eqp().eqpId() + ":port:" + row.eqpPortStatusKey(), port(row), null))
+                .toList();
+    }
+
+    /** 업무 서버는 설비 적용 버전이 지정된 경우에만 같은 버전의 파라미터를 적용합니다. */
+    static boolean currentlyApplied(final String rowParamVersion, final String eqpAppliedParamVersion) {
+        return eqpAppliedParamVersion != null && !eqpAppliedParamVersion.isBlank()
+                && eqpAppliedParamVersion.equals(rowParamVersion);
+    }
+
+    private static Map<String, Object> line(final LineFacts value) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("lineCode", value.lineCode());
+        values.put("lineName", value.lineName());
+        return values;
     }
 
     private static Map<String, Object> hsms(final UiEqpHsms value) {
@@ -309,19 +258,9 @@ final class TcAiToolValues {
     private static void parameterValue(final Map<String, Object> values, final String name, final String value) {
         // 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다.
         if (name != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(name.toLowerCase(Locale.ROOT))) {
-            values.put("valueOmissionReason", "비밀 파라미터 이름에 해당하여 값을 제외했습니다.");
+            // 값이 비어 있으면 키를 넣지 않아 비공개 값과 구분합니다.
+            if (value != null && !value.isEmpty()) values.put("paramValue", SECRET_VALUE);
         } else values.put("paramValue", value);
-    }
-
-    private static Map<String, Object> parameterVersion(final UiEqpParamVersion value) {
-        Map<String, Object> values = new LinkedHashMap<>();
-        values.put("paramVersion", value.paramVersion());
-        values.put("versionDescription", value.versionDescription());
-        values.put("createdAt", timestamp(value.createdAt()));
-        values.put("updatedAt", timestamp(value.updatedAt()));
-        values.put("createdBy", value.createdBy());
-        values.put("updatedBy", value.updatedBy());
-        return values;
     }
 
     private static Map<String, Object> port(final UiEqpPortStatus value) {

@@ -8,6 +8,7 @@ import com.nori.ai.integration.api.AiToolRegistration;
 import com.nori.ai.integration.api.AiToolResult;
 import com.nori.tc.ui.core.ai.TcAiReadPort;
 import com.nori.tc.ui.core.ai.TcAiReadService;
+import com.nori.tc.ui.core.eqp.EqpManagementSnapshot;
 import com.nori.tc.ui.core.service.EqpManagementService;
 import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
@@ -93,16 +94,14 @@ public class TcAiToolConfiguration {
         return registered(TcAiPublicTool.REGISTRATION, call -> registration(call, management));
     }
 
-    /** 원천이 아직 연결되지 않아 원천 이용 불가로 답합니다. */
     @Bean
-    public AiToolRegistration tcAiEqpParameters() {
-        return registrar.registered(TcAiPublicTool.PARAMETERS, call -> TcAiToolResults.unavailable());
+    public AiToolRegistration tcAiEqpParameters(final EqpManagementService management) {
+        return registered(TcAiPublicTool.PARAMETERS, call -> detail(call, management, TcAiToolValues::parameters));
     }
 
-    /** 원천이 아직 연결되지 않아 원천 이용 불가로 답합니다. */
     @Bean
-    public AiToolRegistration tcAiEqpPorts() {
-        return registrar.registered(TcAiPublicTool.PORTS, call -> TcAiToolResults.unavailable());
+    public AiToolRegistration tcAiEqpPorts(final EqpManagementService management) {
+        return registered(TcAiPublicTool.PORTS, call -> detail(call, management, TcAiToolValues::ports));
     }
 
     private static AiDocumentScopeRegistration document(TcAiDocumentScope scope) {
@@ -113,14 +112,17 @@ public class TcAiToolConfiguration {
         return registrar.registered(tool, call -> TcAiToolResults.withoutReasons(read.apply(call)));
     }
 
+    /** 계약은 설비 하나에 항목 하나입니다. */
     private AiToolResult registration(final AiToolCall call, final EqpManagementService management) {
-        String eqp = (String) call.arguments().get("eqp");
-        var detail = management.getManageDetail(eqp);
-        var items = detail.map(snapshot -> TcAiToolValues.registration(eqp, snapshot,
-                        TcAiToolValues.conditions(call.arguments()), reads.readRegistrationLine(snapshot.eqp())).stream()
-                // 계약은 설비 하나에 항목 하나입니다. 하위 구획을 따로 내보내면 같은 이름의 값이 다른 항목으로 나갑니다.
-                .filter(item -> item.ref().equals(eqp)).toList()).orElseGet(List::of);
-        return TcAiToolResults.of(detail.isPresent() ? AiToolResult.Status.SUCCESS : AiToolResult.Status.EMPTY, items, List.of());
+        return detail(call, management, snapshot -> List.of(TcAiToolResults.item(snapshot.eqp().eqpId(),
+                TcAiToolValues.registration(snapshot, reads.readRegistrationLine(snapshot.eqp())), null)));
+    }
+
+    /** 화면의 설비 관리 상세와 같은 자료를 읽습니다. 설비가 없거나 해당 행이 없으면 0건입니다. */
+    private static AiToolResult detail(final AiToolCall call, final EqpManagementService management,
+            final Function<EqpManagementSnapshot, List<AiToolItem>> read) {
+        var items = management.getManageDetail((String) call.arguments().get("eqp")).map(read).orElseGet(List::of);
+        return TcAiToolResults.of(items.isEmpty() ? AiToolResult.Status.EMPTY : AiToolResult.Status.SUCCESS, items, List.of());
     }
 
     private AiToolResult snapshot(final AiToolCall call) {

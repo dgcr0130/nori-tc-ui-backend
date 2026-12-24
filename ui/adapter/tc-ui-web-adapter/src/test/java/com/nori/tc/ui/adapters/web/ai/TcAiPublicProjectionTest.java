@@ -22,19 +22,22 @@ class TcAiPublicProjectionTest {
             "gatewayJarKey", "businessJarKey", "eqpParamKey", "eqpParamVersionKey", "eqpPortStatusKey",
             "modelParamKey", "secsMsgKey", "socketMsgKey", "mesMsgKey", "workKey", "workLotKey");
 
-    @Test void registrationExcludesDatabaseKeysFromBothPublicRepresentations() {
-        var items = registration();
-        items.forEach(TcAiPublicProjectionTest::publicOnly);
-        assertThat(text(items)).contains("ETC_001", "ETC_MODEL", "v77", "params-v9", "6100", "LINE_A", "A line");
-    }
-
-    @Test void actualDeprecatedRegisteredVersionAndParameterVersionRemainDistinct() {
-        var detail = detail();
-        var items = registration();
-        assertThat(detail.eqp().modelVersionKey()).isEqualTo(77);
-        assertThat(detail.model().modelVersionKey()).isEqualTo(77);
-        assertThat(text(items)).contains("모델 버전(modelVersion): v77", "적용 파라미터 버전(appliedParamVersion): params-v9", "DEPRECATED");
-        assertThat(text(items)).doesNotContain("modelVersionKey", "modelKey");
+    @Test void registrationParametersAndPortsExcludeDatabaseKeys() {
+        var values = TcAiToolValues.registration(detail(),
+                new RegistrationLine(LineStatus.RESOLVED, new LineFacts("LINE_A", "A line", false)));
+        noKeys(values);
+        assertThat(values.toString()).contains("ETC_001", "ETC_MODEL", "v77", "params-v9", "6100", "LINE_A", "A line",
+                "DEPRECATED", "gateway.jar", "business.jar");
+        assertThat(values.toString()).doesNotContain("PRIVATE_JAR_BYTES", "PRIVATE_VALUE");
+        var rows = new ArrayList<>(TcAiToolValues.parameters(detail()));
+        rows.addAll(TcAiToolValues.ports(detail()));
+        rows.forEach(TcAiPublicProjectionTest::publicOnly);
+        assertThat(rows.stream().map(AiToolItem::values).toList().toString())
+                .contains("GAS_FLOW", "125 sccm", "password", "LP01", "CARRIER-1").doesNotContain("PRIVATE_VALUE");
+        // 내부 키는 원천에 있으며 공개 값에서만 빠집니다.
+        assertThat(detail().model().modelVersionKey()).isEqualTo(77);
+        assertThat(detail().params().getFirst().eqpParamKey()).isEqualTo(8101);
+        assertThat(detail().gatewayJar().gatewayJarKey()).isEqualTo(9101);
     }
 
     @Test void nestedWorkLotAndCurrentLotPreserveBusinessIdsAndNumbers() {
@@ -61,16 +64,6 @@ class TcAiPublicProjectionTest {
         assertThat(rows.toString()).contains("FLOW", "125", "S1F1", "DEVICE_STATUS", "MES_EVENT", "v77");
     }
 
-    @Test void parameterPortJarProjectionKeepsBusinessDataAndMasksSecrets() {
-        var items = registration();
-        items.forEach(TcAiPublicProjectionTest::publicOnly);
-        assertThat(text(items)).contains("LP01", "CARRIER-1", "GAS_FLOW", "125 sccm", "gateway.jar", "business.jar", "비밀 파라미터");
-        assertThat(text(items)).doesNotContain("PRIVATE_VALUE", "PRIVATE_JAR_BYTES");
-        assertThat(items.stream().map(AiToolItem::values).toList().toString()).doesNotContain("PRIVATE_VALUE", "PRIVATE_JAR_BYTES");
-        assertThat(detail().params().getFirst().eqpParamKey()).isEqualTo(8101);
-        assertThat(detail().gatewayJar().gatewayJarKey()).isEqualTo(9101);
-    }
-
     private static void publicOnly(AiToolItem item) {
         noKeys(item.values());
         INTERNAL.forEach(key -> assertThat(item.text()).doesNotContain("(" + key + ")"));
@@ -82,11 +75,6 @@ class TcAiPublicProjectionTest {
         });
         else if (value instanceof List<?> list) list.forEach(TcAiPublicProjectionTest::noKeys);
     }
-    private static List<AiToolItem> registration() {
-        return TcAiToolValues.registration("ETC_001", detail(), Map.of("eqp", "ETC_001"),
-                new RegistrationLine(LineStatus.RESOLVED, new LineFacts("LINE_A", "A line", false)));
-    }
-    private static String text(List<AiToolItem> items) { return String.join("\n", items.stream().map(AiToolItem::text).toList()); }
     private static EqpManagementSnapshot detail() {
         var eqp = new UiEqp(181L, "ETC_001", 1, UiProtocolType.SECS, "ACTIVE", false, 1, "10.0.0.1", 6100,
                 77, "params-v9", 9101L, 9102L, true, TIME, TIME, null, null);

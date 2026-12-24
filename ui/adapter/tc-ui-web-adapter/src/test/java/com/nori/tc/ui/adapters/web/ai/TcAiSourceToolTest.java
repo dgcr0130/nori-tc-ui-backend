@@ -43,7 +43,7 @@ class TcAiSourceToolTest {
     private final TcAiCodePort code = mock(TcAiCodePort.class);
 
     @ParameterizedTest
-    @EnumSource(value = TcAiPublicTool.class, names = {"PARAMETERS", "PORTS", "OVERVIEW", "DEPLOYS", "QUARANTINE", "REPAIR_TASKS",
+    @EnumSource(value = TcAiPublicTool.class, names = {"OVERVIEW", "DEPLOYS", "QUARANTINE", "REPAIR_TASKS",
             "LOG_ERRORS", "LOG_SERVICE", "LOG_EQUIPMENT", "TRACE_READ", "TRACE_SEARCH", "CODE_SEARCH"})
     void toolsWithoutASourceAnswerUnavailable(TcAiPublicTool tool) {
         TcAiToolConfigurations.runner().run(context -> {

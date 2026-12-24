@@ -31,7 +31,7 @@ class TcAiRecordingRenderTest {
     /** TcAiToolValues.item·timedItem·detail로 글을 만드는 도구입니다(TcAiToolConfiguration). */
     private static final Set<String> TOOL_VALUES = Set.of("tc.eqp.getOperationalSnapshot", "tc.eqp.getConnectionState",
             "tc.model.read", "tc.dlq.list", "tc.commLogs.search");
-    /** TcAiToolValues.registration으로 4000자 쪽 단위 항목을 만드는 도구입니다. */
+    /** 글을 만들지 않고 값만 내보내므로 녹화 항목을 그대로 두는 도구입니다. */
     private static final String REGISTRATION = "tc.eqp.readRegistration";
     /** TcAiContextTools.item으로 글을 만들고 4000자를 넘으면 자르는 도구입니다. */
     private static final Set<String> CONTEXT = Set.of("tc.auth.myPermissions", "tc.model.flows", "tc.demo.scenarios");
@@ -74,7 +74,7 @@ class TcAiRecordingRenderTest {
         counts.print("CANDIDATE", ids());
     }
 
-    /** 다시 만든 항목 하나와 녹화 항목의 짝입니다. source는 그 항목을 만든 녹화 항목(등록 정보 쪽이 늘거나 줄면 null)입니다. */
+    /** 다시 만든 항목 하나와 녹화 항목의 짝입니다. source는 그 항목을 만든 녹화 항목입니다. */
     private record Rendered(AiToolItem item, JsonNode source) {}
 
     /** TcAiContextTools.result의 상태 규칙(본문 잘림이 있으면 PARTIAL·textTruncated 추가)으로 정한 상태와 누락 필드입니다. */
@@ -90,10 +90,11 @@ class TcAiRecordingRenderTest {
         return "true".equals(System.getenv("TC_AI_RECORDING_PRINT_IDS"));
     }
 
-    /** TC 도구 실행이면 녹화 항목 배열을, 아니면 null을 돌려준다. 알 수 없는 TC 도구는 조용히 건너뛰지 않는다. */
+    /** 글을 만드는 TC 도구 실행이면 녹화 항목 배열을, 아니면 null을 돌려준다. 알 수 없는 TC 도구는 조용히 건너뛰지 않는다. */
     private static ArrayNode tcItems(String capability, JsonNode call) {
         if (!capability.startsWith("tc.")) return null;
-        if (!TOOL_VALUES.contains(capability) && !REGISTRATION.equals(capability) && !CONTEXT.contains(capability)) {
+        if (REGISTRATION.equals(capability)) return null;
+        if (!TOOL_VALUES.contains(capability) && !CONTEXT.contains(capability)) {
             throw new IllegalStateException("글 생성 경로를 모르는 TC 도구입니다: " + capability);
         }
         var blocks = call.path("payload").path("result").path("blocks");
@@ -110,58 +111,29 @@ class TcAiRecordingRenderTest {
         return TcAiToolValues.conditions(map(arguments));
     }
 
-    private static boolean part(JsonNode item) {
-        return item.path("ref").asString().matches(".*:part:[0-9]+");
-    }
-
     private static String title(JsonNode item) {
         String first = item.path("text").asString().split("\n", -1)[0];
         if (!first.startsWith("[") || !first.endsWith("]")) throw new IllegalStateException("녹화 항목 첫 줄이 [제목] 형식이 아닙니다");
         return first.substring(1, first.length() - 1);
     }
 
-    private static String registrationAppliedVersion(ArrayNode items) {
-        JsonNode version = null;
-        for (JsonNode item : items) {
-            if (part(item)) continue;
-            JsonNode candidate = item.path("values").get("appliedParamVersion");
-            if (candidate == null) continue;
-            if (version != null) throw new IllegalStateException("녹화 설비 등록 정보에 appliedParamVersion 항목이 여러 개입니다.");
-            version = candidate;
-        }
-        if (version == null) throw new IllegalStateException("녹화 설비 등록 정보에 appliedParamVersion 항목이 없습니다.");
-        if (version.isNull()) return null;
-        if (!version.isString()) throw new IllegalStateException("녹화 설비 등록 정보의 appliedParamVersion이 문자열 또는 null이 아닙니다.");
-        return version.asString();
-    }
-
-    /** 도구별 글 생성 경로로 녹화 항목을 다시 만든다. 등록 정보는 구획마다 쪽을 다시 나누므로 항목 수가 녹화와 다를 수 있다. */
+    /** 도구별 글 생성 경로로 녹화 항목을 다시 만든다. */
     private static List<Rendered> render(String capability, Map<String, Object> conditions, ArrayNode items) {
         var result = new ArrayList<Rendered>();
-        String appliedVersion = REGISTRATION.equals(capability) ? registrationAppliedVersion(items) : null;
         for (JsonNode item : items) {
             String ref = item.path("ref").asString();
             if (TOOL_VALUES.contains(capability)) {
                 result.add(new Rendered(TcAiToolValues.item(ref, title(item), conditions, map(item.path("values"))), item));
-            } else if (CONTEXT.contains(capability)) {
+            } else {
                 var values = map(item.path("values"));
                 values.remove(TRUNCATED);
                 result.add(new Rendered(TcAiContextTools.item(ref, title(item), values), item));
-            } else if (!part(item)) {
-                var pages = new ArrayList<AiToolItem>();
-                String title = title(item);
-                var values = map(item.path("values"));
-                if (TcAiToolValues.PARAMETER_TITLE.equals(title) || TcAiToolValues.PARAMETER_VERSION_TITLE.equals(title)) {
-                    values = TcAiToolValues.withAppliedState(values, appliedVersion);
-                }
-                TcAiToolValues.registrationSection(pages, ref, title, conditions, values);
-                for (int i = 0; i < pages.size(); i++) result.add(new Rendered(pages.get(i), i == 0 ? item : null));
             }
         }
         return result;
     }
 
-    /** 다시 만든 항목을 녹화 항목과 ref·글·values로 맞춰 본다. 등록 정보 쪽 수가 달라지면 그 구획의 늘거나 준 쪽을 다름으로 센다. */
+    /** 다시 만든 항목을 녹화 항목과 ref·글·values로 맞춰 본다. */
     private static void compare(String id, String capability, ArrayNode items, List<Rendered> rendered, Counts counts) {
         var recorded = new LinkedHashMap<String, JsonNode>();
         items.forEach(item -> recorded.put(item.path("ref").asString(), item));
@@ -214,8 +186,8 @@ class TcAiRecordingRenderTest {
             var item = replacement.addObject();
             item.put("ref", value.item().ref());
             item.put("text", value.item().text());
-            JsonNode source = value.source() == null ? null : value.source().path("values");
-            if (source != null && map(source).equals(value.item().values())) item.set("values", source);
+            JsonNode source = value.source().path("values");
+            if (map(source).equals(value.item().values())) item.set("values", source);
             else item.set("values", JSON.valueToTree(value.item().values()));
             if (value.item().time() != null) item.put("time", value.item().time().toString());
         }
