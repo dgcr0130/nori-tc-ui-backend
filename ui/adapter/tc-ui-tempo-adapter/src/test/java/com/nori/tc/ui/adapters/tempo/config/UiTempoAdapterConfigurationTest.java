@@ -42,7 +42,13 @@ class UiTempoAdapterConfigurationTest {
         var configured = runner.withPropertyValues(BASE_URL + "http://tempo.test");
         configured.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(UiTempoSourceConfiguration.class));
         configured.withPropertyValues("nori.ai.integration.enabled=true")
-                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(UiTempoSourceConfiguration.class));
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(UiTempoSourceConfiguration.class).hasSingleBean(TcAiTracePort.class));
+    }
+
+    @Test
+    void addressWithoutAnHttpSchemeStopsStartup() {
+        runner.withPropertyValues("nori.ai.integration.enabled=true", BASE_URL + "tempo.test:3200")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @ParameterizedTest
