@@ -13,7 +13,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties(prefix = "tc.ui.ai.loki")
 public record UiLokiProperties(@DefaultValue("") String baseUrl, @DefaultValue("tc") String namespace,
-                               @DefaultValue("720") long retentionHours, @DefaultValue("5000") long requestTimeoutMs) {
+                               @DefaultValue("720") long retentionHours, @DefaultValue("8000") long requestTimeoutMs) {
     public UiLokiProperties {
         if (retentionHours <= 0) {
             throw new IllegalArgumentException("tc.ui.ai.loki.retention-hours 는 양수여야 합니다. 값=" + retentionHours);

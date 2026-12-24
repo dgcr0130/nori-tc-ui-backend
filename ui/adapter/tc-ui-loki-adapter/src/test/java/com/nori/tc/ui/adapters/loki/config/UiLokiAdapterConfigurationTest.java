@@ -18,7 +18,7 @@ class UiLokiAdapterConfigurationTest {
     void startsWithDefaultsAndNoPortWhenNotConfigured() {
         runner.withPropertyValues("nori.ai.integration.enabled=true").run(context -> {
             assertThat(context).hasNotFailed().doesNotHaveBean(TcAiLogPort.class).doesNotHaveBean(UiLokiSourceConfiguration.class);
-            assertEquals(new UiLokiProperties("", "tc", 720, 5000), context.getBean(UiLokiProperties.class));
+            assertEquals(new UiLokiProperties("", "tc", 720, 8000), context.getBean(UiLokiProperties.class));
         });
     }
 
@@ -42,7 +42,13 @@ class UiLokiAdapterConfigurationTest {
         var configured = runner.withPropertyValues(BASE_URL + "http://loki.test");
         configured.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(UiLokiSourceConfiguration.class));
         configured.withPropertyValues("nori.ai.integration.enabled=true")
-                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(UiLokiSourceConfiguration.class));
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(UiLokiSourceConfiguration.class).hasSingleBean(TcAiLogPort.class));
+    }
+
+    @Test
+    void addressWithoutAnHttpSchemeStopsStartup() {
+        runner.withPropertyValues("nori.ai.integration.enabled=true", BASE_URL + "loki.test:3100")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @ParameterizedTest
