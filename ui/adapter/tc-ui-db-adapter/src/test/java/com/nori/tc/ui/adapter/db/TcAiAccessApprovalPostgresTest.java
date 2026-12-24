@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -141,7 +142,9 @@ class TcAiAccessApprovalPostgresTest {
         block(BLOCKERS, TcAiPublicTool.REGISTRATION.id(), "eqpIp");
         block(BLOCKERS, FLOW_TOOL, WORKFLOW_FIELD);
         assertEquals(List.of(Verdict.DENY, Verdict.ALLOW), store.checkCurrent(boundary("RESULT_READ", address, port)).verdicts());
-        assertEquals(Set.of("eqpPort"), store.readPublic(SUBJECT, PERMISSIONS, TcAiPublicTool.REGISTRATION, EQP, end(),
+        var unblocked = new HashSet<>(TcAiPublicTool.REGISTRATION.fields());
+        unblocked.remove("eqpIp");
+        assertEquals(unblocked, store.readPublic(SUBJECT, PERMISSIONS, TcAiPublicTool.REGISTRATION, EQP, end(),
                 PublicAccess::visibleFields, Set.<String>of()));
         assertEquals(Map.of(99000901L, Set.of(MESSAGE_FIELD), 99000902L, Set.of(MESSAGE_FIELD)), flows());
     }
