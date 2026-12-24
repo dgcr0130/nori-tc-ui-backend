@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Import;
 @Configuration(proxyBeanMethods = false)
 @Import({
         TcAiDbReadAdapter.class,
+        TcAiDeployReadAdapter.class,
         DeployJdbcStorePort.class,
         JdbcAuditLogPort.class,
         JdbcPasswordHistoryPort.class,
