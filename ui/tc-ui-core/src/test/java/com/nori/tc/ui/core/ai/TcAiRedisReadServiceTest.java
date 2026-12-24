@@ -64,7 +64,7 @@ class TcAiRedisReadServiceTest {
         assertEquals(List.of("completeness"), all.missingFields());
         var period = service.readDlq("EQP", FROM, TO, deadline());
         assertEquals(List.of(g1, g2), period.items());
-        assertEquals(List.of("occurredAt", "completeness"), period.missingFields());
+        assertEquals(List.of("unknownOccurredAt", "completeness"), period.missingFields());
         assertEquals("gateway:key:2", period.items().getLast().ref());
     }
 
@@ -100,7 +100,7 @@ class TcAiRedisReadServiceTest {
         assertEquals(List.of("completeness"), filtered.missingFields());
         var unscoped = service.readDlq(null, FROM, TO, deadline());
         assertTrue(unscoped.items().isEmpty());
-        assertEquals(List.of("occurredAt", "completeness"), unscoped.missingFields());
+        assertEquals(List.of("unknownOccurredAt", "completeness"), unscoped.missingFields());
     }
 
     @Test
@@ -112,7 +112,7 @@ class TcAiRedisReadServiceTest {
                 fact(Source.BUSINESS, 3, "EQP", FROM.toEpochMilli())));
         var filtered = service.readDlq("EQP", FROM, TO, deadline());
         assertEquals(1, filtered.items().size());
-        assertEquals(List.of("gateway", "eqpId", "occurredAt", "completeness"), filtered.missingFields());
+        assertEquals(List.of("gateway", "eqpId", "unknownOccurredAt", "completeness"), filtered.missingFields());
         var all = service.readDlq(null, null, null, deadline());
         assertEquals(4, all.items().size());
         assertEquals(List.of("gateway", "completeness"), all.missingFields());
@@ -165,6 +165,6 @@ class TcAiRedisReadServiceTest {
         return new DlqFact(source, "key", order, entry);
     }
     private static CommLogFact log(Source source, int order, Instant time) {
-        return new CommLogFact(source, "key", order, time.toEpochMilli(), null, null);
+        return new CommLogFact(source, "key", order, time.toEpochMilli(), null, null, null, "comm:" + source.value() + ":" + order);
     }
 }

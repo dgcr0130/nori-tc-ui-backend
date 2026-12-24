@@ -338,7 +338,7 @@ class TcAiIntegrationTest {
         var result = results.get(2);
         assertEquals(100, result.at("/data/items").size());
         assertEquals("PARTIAL", result.get("status").asString());
-        assertThat(JSON.writeValueAsString(result.get("missingFields"))).contains("publicProjection", "truncatedItems");
+        assertThat(JSON.writeValueAsString(result.get("missingFields"))).contains("completeness", "truncatedItems");
         assertEquals(1, result.at("/retentionMeta/missingRanges").size());
         assertEquals(FROM.toString(), result.at("/retentionMeta/missingRanges/0/from").asString());
         assertEquals(FROM.plusNanos(1).toString(), result.at("/retentionMeta/missingRanges/0/to").asString());

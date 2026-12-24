@@ -11,9 +11,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisHashCommands;
 import org.springframework.data.redis.connection.RedisKeyCommands;
 import org.springframework.data.redis.connection.RedisStringCommands;
 import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ZSetOperations;
@@ -166,14 +168,17 @@ class TcAiRedisReadAdapterTest {
         var from = Instant.parse("2000-01-01T00:00:00.000000001Z");
         var to = from.plusMillis(10);
         Set<Object> values = new LinkedHashSet<>();
-        values.add(serializer.deserialize(serializer.serialize(Map.of("timestampMs", from.toEpochMilli() + 1,
-                "direction", "SEND", "messageName", "S3F17"))));
-        values.add(serializer.deserialize(serializer.serialize(Map.of("timestampMs", from.toEpochMilli() + 2))));
-        when(zset.rangeByScore("tc:gateway:comm-log:EQP", (double) from.toEpochMilli() + 1,
-                (double) to.toEpochMilli())).thenReturn(values);
+        values.add(serializer.deserialize(serializer.serialize(Map.of("timestampMs", from.toEpochMilli() + 2,
+                "direction", "SEND", "messageName", "S3F17", "payload", "본문 1"))));
+        values.add(serializer.deserialize(serializer.serialize(Map.of("timestampMs", from.toEpochMilli() + 1))));
+        // 최신순으로 상한보다 한 건 많은 101건까지만 요청합니다.
+        when(zset.reverseRangeByScore("tc:gateway:comm-log:EQP", (double) from.toEpochMilli() + 1,
+                (double) to.toEpochMilli(), 0, 101)).thenReturn(values);
         var result = adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget());
         assertEquals(2, result.size());
         assertEquals("S3F17", result.getFirst().messageName());
+        assertEquals("본문 1", result.getFirst().payload());
+        assertNull(result.getLast().payload());
         assertEquals("gateway:tc:gateway:comm-log:EQP:1", result.getLast().ref());
         assertNull(result.getLast().direction());
     }
@@ -186,7 +191,7 @@ class TcAiRedisReadAdapterTest {
         var next = Map.of("eqpId", "EQP", "timestampMs", 1L, "messageName", "S3F17", "payload", "B");
         var wrong = Map.of("eqpId", "OTHER", "timestampMs", 1L, "messageName", "S3F17", "payload", "B");
         var pair = new LinkedHashSet<Object>(List.of(first, next));
-        when(zset.rangeByScore("tc:gateway:comm-log:EQP", 0D, 999D))
+        when(zset.reverseRangeByScore("tc:gateway:comm-log:EQP", 0D, 999D, 0, 101))
                 .thenReturn(pair, Set.of(next), Set.of(wrong));
         var before = adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget());
         var after = adapter.readCommLogs(Source.GATEWAY, "EQP", from, to, budget()).getFirst();
@@ -199,17 +204,17 @@ class TcAiRedisReadAdapterTest {
 
     @Test
     void communicationCommandOrConversionFailureIsNotEmpty() {
-        when(zset.rangeByScore(anyString(), anyDouble(), anyDouble())).thenReturn(Set.of("wrong-type"));
+        when(zset.reverseRangeByScore(anyString(), anyDouble(), anyDouble(), anyLong(), anyLong())).thenReturn(Set.of("wrong-type"));
         assertThrows(SourceReadException.class, () -> adapter.readCommLogs(Source.BUSINESS, "EQP", Instant.EPOCH,
                 Instant.EPOCH.plusSeconds(1), budget()));
-        when(zset.rangeByScore(anyString(), anyDouble(), anyDouble())).thenThrow(new IllegalStateException("대역 실패"));
+        when(zset.reverseRangeByScore(anyString(), anyDouble(), anyDouble(), anyLong(), anyLong())).thenThrow(new IllegalStateException("대역 실패"));
         assertThrows(SourceReadException.class, () -> adapter.readCommLogs(Source.GATEWAY, "EQP", Instant.EPOCH,
                 Instant.EPOCH.plusSeconds(1), budget()));
     }
 
     @Test
     void subMillisecondPeriodStillChecksTheSourceInsteadOfHidingItsFailure() {
-        when(zset.rangeByScore("tc:gateway:comm-log:EQP", 1D, 0D)).thenThrow(new IllegalStateException("시험 원천 장애"));
+        when(zset.reverseRangeByScore("tc:gateway:comm-log:EQP", 1D, 0D, 0, 101)).thenThrow(new IllegalStateException("시험 원천 장애"));
         assertThrows(SourceReadException.class, () -> adapter.readCommLogs(Source.GATEWAY, "EQP",
                 Instant.EPOCH.plusNanos(1), Instant.EPOCH.plusNanos(2), budget()));
     }
@@ -218,23 +223,105 @@ class TcAiRedisReadAdapterTest {
     @SuppressWarnings("deprecation") // Spring Data 4.0.6 템플릿이 호출하는 실제 위임 메서드를 대역으로 둡니다.
     void realCommunicationTemplateReleasesConnectionOnSuccessFailureAndCancellation() {
         byte[] row = serializer.serialize(Map.of("timestampMs", 1L, "messageName", "S3F17"));
-        when(connection.zRangeByScore(any(byte[].class), eq(0D), eq(999D))).thenReturn(Set.of(row));
+        when(connection.zRevRangeByScore(any(byte[].class), eq(0D), eq(999D), eq(0L), eq(101L))).thenReturn(Set.of(row));
         var real = new TcAiRedisReadAdapter(dlq, dlq, mapper);
         assertEquals("S3F17", real.readCommLogs(Source.GATEWAY, "EQP", Instant.EPOCH,
                 Instant.EPOCH.plusSeconds(1), budget()).getFirst().messageName());
         verify(connection).close();
-        when(connection.zRangeByScore(any(byte[].class), anyDouble(), anyDouble()))
+        when(connection.zRevRangeByScore(any(byte[].class), anyDouble(), anyDouble(), anyLong(), anyLong()))
                 .thenThrow(new IllegalStateException("시험 명령 실패"));
         assertThrows(SourceReadException.class, () -> real.readCommLogs(Source.BUSINESS, "EQP", Instant.EPOCH,
                 Instant.EPOCH.plusSeconds(1), budget()));
         verify(connection, times(2)).close();
         doAnswer(invocation -> { Thread.currentThread().interrupt(); return Set.of(row); })
-                .when(connection).zRangeByScore(any(byte[].class), anyDouble(), anyDouble());
+                .when(connection).zRevRangeByScore(any(byte[].class), anyDouble(), anyDouble(), anyLong(), anyLong());
         try {
             assertThrows(ReadTimeoutException.class, () -> real.readCommLogs(Source.GATEWAY, "EQP", Instant.EPOCH,
                     Instant.EPOCH.plusSeconds(1), budget()));
             verify(connection, times(3)).close();
         } finally { Thread.interrupted(); }
+    }
+
+    @Test
+    void publicIdentityOfAStoredRowKeepsItsPublishedValue() {
+        when(zset.reverseRangeByScore("tc:gateway:comm-log:EQP", 0D, 999D, 0, 101)).thenReturn(Set.of(Map.of("eqpId", "EQP",
+                "timestampMs", 1L, "direction", "RECV", "source", "EQP", "messageName", "S3F17", "payload", "A")));
+        assertEquals("comm:gateway:ce02750e2cfc7b7bc69d347d28b8d53d6206c0ed2011e7d43d6853a3940f75fb",
+                adapter.readCommLogs(Source.GATEWAY, "EQP", Instant.EPOCH, Instant.EPOCH.plusSeconds(1), budget()).getFirst().publicRef());
+    }
+
+    @Test
+    void sameKeyReturnedTwiceByScanIsReadOnce() {
+        var cursor = cursor("g", "g");
+        when(keys.scan(any(ScanOptions.class))).thenReturn(cursor);
+        when(strings.get(bytes("g"))).thenReturn(serializer.serialize(Map.of("dlqId", "g", "occurredAt", 1L, "rawLen", 0L, "b64Len", 0L)));
+        assertEquals(1, adapter.readDlq(Source.GATEWAY, budget()).size());
+    }
+
+    @Test
+    void spanCountsTheWholePeriodAndReadsOnlyTheOldestRow() {
+        when(zset.count("tc:business:comm-log:EQP", 0D, 999D)).thenReturn(4_000L);
+        when(zset.rangeByScoreWithScores("tc:business:comm-log:EQP", 0D, 999D, 0, 1))
+                .thenReturn(Set.of(ZSetOperations.TypedTuple.of("본문", 7D)));
+        assertEquals(new CommLogSpan(4_000, Instant.ofEpochMilli(7)),
+                adapter.readCommLogSpan(Source.BUSINESS, "EQP", Instant.EPOCH, Instant.EPOCH.plusSeconds(1), budget()));
+        when(zset.count(anyString(), anyDouble(), anyDouble())).thenThrow(new IllegalStateException("대역 실패"));
+        assertThrows(SourceReadException.class, () -> adapter.readCommLogSpan(Source.BUSINESS, "EQP", Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(1), budget()));
+    }
+
+    @Test
+    void policyIsReadAsPlainStringsFromEachSourcesOwnKey() {
+        policies("tc:gateway:retention-policy", "24", "5000", "1000", "604800", "2000");
+        assertEquals(new RetentionPolicy(24, 5000, Instant.ofEpochMilli(1000), 604800, Instant.ofEpochMilli(2000)),
+                adapter.readRetentionPolicy(Source.GATEWAY, budget()).orElseThrow());
+        assertTrue(adapter.readRetentionPolicy(Source.BUSINESS, budget()).isEmpty());
+    }
+
+    @Test
+    void incompleteOrDamagedPolicyIsUnknownButCommandFailureIsASourceFailure() {
+        for (String[] damaged : List.of(new String[] {"24", "5000", null, "1", "2"}, new String[] {"24", "x", "1", "1", "2"},
+                new String[] {"0", "5000", "1", "1", "2"})) {
+            policies("tc:gateway:retention-policy", damaged);
+            assertTrue(adapter.readRetentionPolicy(Source.GATEWAY, budget()).isEmpty());
+        }
+        when(comm.execute(any(RedisCallback.class))).thenThrow(new IllegalStateException("대역 실패"));
+        assertThrows(SourceReadException.class, () -> adapter.readRetentionPolicy(Source.GATEWAY, budget()));
+        assertThrows(SourceReadException.class, () -> adapter.readCommLogRetention(Source.GATEWAY, "EQP", budget()));
+    }
+
+    @Test
+    void retentionFindsTheRowAtTheCountLimitOnlyWhenItExists() {
+        policies("tc:gateway:retention-policy", "24", "5000", "1000", "604800", "2000");
+        when(zset.reverseRangeWithScores("tc:gateway:comm-log:EQP", 4999, 4999))
+                .thenReturn(Set.of(), Set.of(ZSetOperations.TypedTuple.of("본문", 77D)));
+        assertNull(adapter.readCommLogRetention(Source.GATEWAY, "EQP", budget()).orElseThrow().oldestWithinLimit());
+        assertEquals(Instant.ofEpochMilli(77),
+                adapter.readCommLogRetention(Source.GATEWAY, "EQP", budget()).orElseThrow().oldestWithinLimit());
+        assertTrue(adapter.readCommLogRetention(Source.BUSINESS, "EQP", budget()).isEmpty());
+    }
+
+    @Test
+    void policyChangedWhileReadingTheCountLimitLeavesRetentionUnknown() {
+        policies("tc:gateway:retention-policy", "24", "5000", "1000", "604800", "2000");
+        when(zset.reverseRangeWithScores(anyString(), anyLong(), anyLong())).thenAnswer(invocation -> {
+            policies("tc:gateway:retention-policy", "24", "1000", "3000", "604800", "2000");
+            return Set.of();
+        });
+        assertTrue(adapter.readCommLogRetention(Source.GATEWAY, "EQP", budget()).isEmpty());
+    }
+
+    private void policies(String key, String... values) {
+        var hashes = mock(RedisHashCommands.class);
+        when(connection.hashCommands()).thenReturn(hashes);
+        when(hashes.hMGet(any(byte[].class), any(byte[][].class))).thenAnswer(invocation -> {
+            var found = new java.util.ArrayList<byte[]>();
+            boolean same = key.equals(new String(invocation.<byte[]>getArgument(0), StandardCharsets.UTF_8));
+            for (String value : values) found.add(same && value != null ? bytes(value) : null);
+            return found;
+        });
+        when(comm.execute(any(RedisCallback.class))).thenAnswer(invocation ->
+                invocation.<RedisCallback<?>>getArgument(0).doInRedis(connection));
     }
 
     private static ReadBudget budget() { return new ReadBudget(Instant.now().plusSeconds(30)); }

@@ -18,8 +18,21 @@ public interface TcAiReadPort {
     interface RedisReads {
         List<TcAiRedisFacts.DlqFact> readDlq(TcAiRedisFacts.Source source, TcAiRedisFacts.ReadBudget budget);
 
+        /** 원천이 알린 보관 정책이며, 알리지 않았거나 값이 잘못됐으면 비어 있습니다. */
+        Optional<TcAiRedisFacts.RetentionPolicy> readRetentionPolicy(TcAiRedisFacts.Source source,
+                TcAiRedisFacts.ReadBudget budget);
+
+        /** 구간 안의 기록을 최신순으로 {@link TcAiRedisFacts#COMM_LOG_READ_LIMIT}건까지만 읽습니다. */
         List<TcAiRedisFacts.CommLogFact> readCommLogs(TcAiRedisFacts.Source source, String eqp,
                 Instant from, Instant to, TcAiRedisFacts.ReadBudget budget);
+
+        /** 다 읽지 않은 구간의 전체 건수와 첫 기록 시각입니다. */
+        TcAiRedisFacts.CommLogSpan readCommLogSpan(TcAiRedisFacts.Source source, String eqp,
+                Instant from, Instant to, TcAiRedisFacts.ReadBudget budget);
+
+        /** 지금 설비 기록에 적용된 보관 상태이며, 정책을 확인할 수 없으면 비어 있습니다. */
+        Optional<TcAiRedisFacts.CommLogRetention> readCommLogRetention(TcAiRedisFacts.Source source, String eqp,
+                TcAiRedisFacts.ReadBudget budget);
     }
 
     Optional<EquipmentFacts> readEquipment(String eqpId);

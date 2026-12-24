@@ -92,6 +92,7 @@ final class TcAiToolValues {
             Map.entry("source", "출처"), Map.entry("entry", "내용"), Map.entry("row", "내용"),
             Map.entry("detailType", "상세 종류"), Map.entry("occurredAt", "발생 시각"),
             Map.entry("direction", "송수신 방향"), Map.entry("messageName", "메시지 이름"),
+            Map.entry("payload", "통신 본문"),
             Map.entry("dlqId", "DLQ ID"), Map.entry("equipmentId", "설비 ID"), Map.entry("traceId", "추적 ID"),
             Map.entry("commInterfaceType", "통신 방식"), Map.entry("socketType", "소켓 유형"),
             Map.entry("stage", "실패 단계"), Map.entry("reasonCode", "실패 사유 코드"),
@@ -518,6 +519,7 @@ final class TcAiToolValues {
         values.put("occurredAt", DateTimeFormatter.ISO_INSTANT.format(fact.time()));
         values.put("direction", fact.direction());
         values.put("messageName", fact.messageName());
+        values.put("payload", fact.payload());
         return values;
     }
 

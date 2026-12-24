@@ -49,7 +49,7 @@ class TcAiRedisToolTest {
         when(redis.readDlq(eq(Source.BUSINESS), any())).thenReturn(List.of(business));
         var result = dlq(period());
         assertEquals(AiToolResult.Status.PARTIAL, result.status());
-        assertEquals(List.of("publicProjection"), result.missingFields());
+        assertEquals(List.of("completeness"), result.missingFields());
         assertEquals(List.of(gateway.publicRef(), business.publicRef()), result.items().stream().map(AiToolItem::ref).toList());
         var first = result.items().getFirst();
         assertEquals(FROM, first.time());
@@ -75,7 +75,7 @@ class TcAiRedisToolTest {
     @Test
     void communicationProjectsOnlyRowsWithPublicIdentityAndKeepsUnverifiedPeriodEvenWhenEmpty() {
         var gatewayLog = new CommLogFact(Source.GATEWAY, "tc:gateway:comm-log:EQP", 0,
-                FROM.toEpochMilli(), null, "S3F17", "comm:gateway:fixture");
+                FROM.toEpochMilli(), null, "S3F17", "<S3F17 본문>", "comm:gateway:fixture");
         when(redis.readCommLogs(eq(Source.GATEWAY), anyString(), any(), any(), any())).thenReturn(List.of(gatewayLog));
         when(redis.readCommLogs(eq(Source.BUSINESS), anyString(), any(), any(), any())).thenReturn(List.of(
                 new CommLogFact(Source.BUSINESS, "tc:business:comm-log:EQP", 0, FROM.toEpochMilli(), "RECV", "S6F11")));
@@ -84,8 +84,12 @@ class TcAiRedisToolTest {
             assertEquals("comm:gateway:fixture", item.ref());
             assertEquals(FROM, item.time());
             assertEquals(APPROVED, item.text());
-            assertEquals(Map.of("source", "gateway", "occurredAt", "2026-11-23T00:00:00Z", "messageName", "S3F17"), item.values());
+            assertEquals(Map.of("source", "gateway", "occurredAt", "2026-11-23T00:00:00Z", "messageName", "S3F17",
+                    "payload", "<S3F17 본문>"), item.values());
         });
+        // 식별할 수 없어 뺀 Business 행은 누락으로 알립니다.
+        assertEquals(List.of("unidentifiedRows", "completeness"), result.missingFields());
+        assertEquals(List.of(new AiToolResult.TimeRange(FROM, FROM.plusMillis(1))), result.retentionMeta().missingRanges());
         var item = TcAiToolValues.timedItem(gatewayLog.publicRef(), TcAiToolValues.COMM_LOG_TITLE,
                 TcAiToolValues.conditions(period()), TcAiToolValues.commLog(gatewayLog), FROM);
         assertEquals(FROM, item.time());
@@ -97,8 +101,9 @@ class TcAiRedisToolTest {
                 "출처(source): gateway",
                 "발생 시각(occurredAt): 2026-11-23T00:00:00Z",
                 "송수신 방향(direction): 미등록",
-                "메시지 이름(messageName): S3F17"), item.text());
-        assertEquals("{\"source\":\"gateway\",\"occurredAt\":\"2026-11-23T00:00:00Z\",\"direction\":null,\"messageName\":\"S3F17\"}",
+                "메시지 이름(messageName): S3F17",
+                "통신 본문(payload): <S3F17 본문>"), item.text());
+        assertEquals("{\"source\":\"gateway\",\"occurredAt\":\"2026-11-23T00:00:00Z\",\"direction\":null,\"messageName\":\"S3F17\",\"payload\":\"<S3F17 본문>\"}",
                 JSON.writeValueAsString(item.values()));
         assertEquals(List.of(AiToolResult.Warning.RETENTION_UNVERIFIED), result.warnings());
         assertEquals(List.of(new AiToolResult.TimeRange(FROM, TO)), result.retentionMeta().unverifiedRanges());
@@ -108,7 +113,99 @@ class TcAiRedisToolTest {
         var empty = logs(period());
         assertEquals(AiToolResult.Status.PARTIAL, empty.status());
         assertTrue(empty.items().isEmpty());
-        assertEquals(result.retentionMeta(), empty.retentionMeta());
+        assertEquals(new AiToolResult.RetentionMeta(List.of(), List.of(new AiToolResult.TimeRange(FROM, TO))), empty.retentionMeta());
+        assertEquals(List.of(AiToolResult.Warning.RETENTION_UNVERIFIED), empty.warnings());
+    }
+
+    @Test
+    void confirmedPeriodPutsTheSummaryFirstAndConfirmsZero() {
+        retained(FROM);
+        for (AiToolResult empty : List.of(logs(period()), dlq(period()))) {
+            assertEquals(TcAiToolResults.of(AiToolResult.Status.EMPTY, List.of(), List.of()), empty);
+        }
+        when(redis.readCommLogs(eq(Source.BUSINESS), anyString(), any(), any(), any())).thenReturn(List.of(
+                log(FROM.plusSeconds(4), 0), log(FROM.plusSeconds(1), 1)));
+        var logs = logs(period());
+        assertEquals(AiToolResult.Status.SUCCESS, logs.status());
+        assertEquals(List.of(), logs.warnings());
+        assertEquals(3, logs.items().size());
+        assertSummary(logs.items().getFirst(), 2, FROM.plusSeconds(1), FROM.plusSeconds(4));
+        assertEquals("business", logs.items().get(1).values().get("source"));
+        assertEquals(200, envelope("tc.commLogs.search", logs).http());
+    }
+
+    @Test
+    void moreThanAHundredDeadLettersKeepAnExactSummaryAndReadableReasons() {
+        retained(FROM);
+        when(redis.readDlq(eq(Source.BUSINESS), any())).thenReturn(java.util.stream.IntStream.range(0, 150).mapToObj(i ->
+                new DlqFact(Source.BUSINESS, "key-" + i, i, new BusinessEntry("id-" + i, "UI_BACKEND", "PUBLISH", "TIMEOUT",
+                        "응답 시간 초과\n두 번째 줄", FROM.plusMillis(i).toEpochMilli(), null, null, null, "EQP", null, "S6F11",
+                        "0af7651916cd43dd8448eb211c80319c", null, null, null))).toList());
+        var result = dlq(period());
+        assertEquals(AiToolResult.Status.SUCCESS, result.status());
+        assertSummary(result.items().getFirst(), 150, FROM, FROM.plusMillis(149));
+        var entry = JSON.valueToTree(result.items().get(1).values()).get("entry");
+        assertEquals("S6F11", entry.get("messageName").asString());
+        assertThat(entry.get("reasonMessage").asString()).contains("응답 시간 초과", "두 번째 줄");
+        assertEquals("0af7651916cd43dd8448eb211c80319c", entry.get("traceId").asString());
+        var body = JSON.readTree(envelope("tc.dlq.list", result).body());
+        assertEquals("PARTIAL", body.get("status").asString());
+        assertEquals(100, body.at("/data/items").size());
+        assertEquals(150, body.at("/data/items/0/values/total/count").asInt());
+        assertEquals(List.of("truncatedItems"), JSON.convertValue(body.get("missingFields"), List.class));
+    }
+
+    @Test
+    void retentionGapIsReportedWithoutASummaryAndOutsidePeriodIsOutOfRetention() {
+        retained(FROM.plusSeconds(3));
+        when(redis.readCommLogs(eq(Source.GATEWAY), anyString(), any(), any(), any())).thenReturn(List.of(log(FROM.plusSeconds(4), 0)));
+        var partial = logs(period());
+        assertEquals(AiToolResult.Status.PARTIAL, partial.status());
+        assertEquals(List.of("retention"), partial.missingFields());
+        assertEquals(List.of(), partial.warnings());
+        assertEquals(new AiToolResult.RetentionMeta(List.of(new AiToolResult.TimeRange(FROM, FROM.plusSeconds(3))), List.of()), partial.retentionMeta());
+        assertEquals(1, partial.items().size());
+        assertNull(partial.items().getFirst().values().get("total"));
+        retained(TO);
+        var outside = dlq(period());
+        assertEquals(AiToolResult.Status.OUT_OF_RETENTION, outside.status());
+        assertEquals(200, envelope("tc.dlq.list", outside).http());
+    }
+
+    /** 브로커는 계약 필드의 이름이나 마지막 이름과 같은 사유를 보면 그 필드 값을 버립니다. */
+    @Test
+    void reasonsNeverMatchAContractFieldName() {
+        when(redis.readDlq(eq(Source.GATEWAY), any())).thenThrow(new SourceReadException(new IllegalStateException()));
+        when(redis.readDlq(eq(Source.BUSINESS), any())).thenReturn(List.of(
+                new DlqFact(Source.BUSINESS, "a", 0, new BusinessEntry("a", null, null, null, null, 0, null, null, null, "EQP", null, null, null, null, null, null)),
+                new DlqFact(Source.BUSINESS, "b", 1, new BusinessEntry("b", null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null)),
+                new DlqFact(Source.BUSINESS, "c", 2, new BusinessEntry(null, null, null, null, null, FROM.toEpochMilli(), null, null, null, "EQP", null, null, null, null, null, null))));
+        var missing = dlq(period()).missingFields();
+        assertEquals(List.of("gateway", "eqpId", "unknownOccurredAt", "unidentifiedRows", "completeness"), missing);
+        for (var tool : List.of(com.nori.tc.ui.core.port.db.TcAiPublicTool.DLQ, com.nori.tc.ui.core.port.db.TcAiPublicTool.COMM_LOG)) {
+            for (String field : tool.fields()) {
+                assertThat(List.of("gateway", "business", "eqpId", "unknownOccurredAt", "unidentifiedRows", "retention",
+                        "completeness", "itemLimit")).doesNotContain(field, field.substring(field.lastIndexOf('.') + 1));
+            }
+        }
+    }
+
+    private void retained(Instant from) {
+        var policy = new RetentionPolicy(24 * 365 * 20, 5000, from, 0, from);
+        for (Source source : Source.values()) {
+            when(redis.readRetentionPolicy(eq(source), any())).thenReturn(Optional.of(policy));
+            when(redis.readCommLogRetention(eq(source), anyString(), any())).thenReturn(Optional.of(new CommLogRetention(policy, null)));
+        }
+    }
+
+    private static CommLogFact log(Instant time, int order) {
+        return new CommLogFact(Source.BUSINESS, "key", order, time.toEpochMilli(), "SEND", "TRACK_IN", "{}", "comm:business:row" + order);
+    }
+
+    private static void assertSummary(AiToolItem item, long count, Instant first, Instant last) {
+        assertEquals("summary", item.ref());
+        assertNull(item.time());
+        assertEquals(Map.of("total", Map.of("count", count, "firstAt", first.toString(), "lastAt", last.toString())), item.values());
     }
 
     @ParameterizedTest
