@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * 소스 저장소 연결 설정입니다. {@code baseUrl}이 비어 있으면 코드 원천을 쓰지 않습니다.
+ * 소스 저장소 연결 설정입니다. 주소·토큰 파일·프로젝트 가운데 하나라도 없으면 코드 원천을 쓰지 않습니다.
  *
  * @param baseUrl 소스 저장소 주소
  * @param tokenFile 읽기 토큰이 든 파일 경로

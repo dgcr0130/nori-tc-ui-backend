@@ -3,7 +3,7 @@
  *
  * 역할
  * - AI 질의의 소스 코드 원천(TcAiCodePort)을 소스 저장소에서 읽는 어댑터입니다.
- * - 연결 설정은 tc.ui.ai.gitlab.* 이며, base-url이 비어 있으면 포트 빈을 만들지 않습니다.
+ * - 연결 설정은 tc.ui.ai.gitlab.* 이며, base-url·token-file·projects가 모두 있어야 포트 빈을 만듭니다.
  */
 
 plugins {
