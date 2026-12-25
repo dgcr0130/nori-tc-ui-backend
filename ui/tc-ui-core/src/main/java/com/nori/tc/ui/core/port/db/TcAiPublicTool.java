@@ -116,12 +116,24 @@ public enum TcAiPublicTool {
                     + "totalLines:integer",
             Set.of("snippet"), null, "AI_CODE_READ"),
     MODEL_CHANGE_CONTEXT("tc.model.changeContext", ResourceKind.MODEL_NAME, "model:string,focus:string",
-            "count.node:string,count.rows:integer,flow.actionDataIndex:string,flow.actionName:string,flow.eventId:string,"
+            "count.node:string,count.rows:integer,dcop.calculationRule:string,dcop.collectionRule:string,"
+                    + "dcop.eventId:string,dcop.name:string,dcop.orderRule:integer,dcop.variableId:string,"
+                    + "flow.actionDataIndex:string,flow.actionName:string,flow.dcopItems:strings,flow.eventId:string,"
                     + "flow.messageName:string,flow.transactionId:string,flow.workflowFilter:string,flow.workflowName:string,"
-                    + "model.commInterface:string,model.editOwner:string,model.editState:string,model.equipmentCount:integer,"
-                    + "model.matchedBy:string,model.name:string,model.parent:string,model.status:string,model.version:string,"
-                    + "row.description:string,row.enabled:boolean,row.name:string,row.node:string,row.type:string,row.value:string",
-            Set.of("flow.actionDataIndex", "flow.workflowFilter", "row.description", "row.value"), null, "MODEL_READ", "MODEL_WRITE"),
+                    + "mdf.fields:string,mdf.name:string,mdf.output:string,mdf.target:string,mdf.template:string,"
+                    + "mdfFile.messageCount:integer,mdfFile.name:string,mdfFile.problem:string,model.commInterface:string,"
+                    + "model.editOwner:string,model.editState:string,model.equipmentCount:integer,model.matchedBy:string,"
+                    + "model.name:string,model.parent:string,model.status:string,model.version:string,"
+                    + "plcGroup.addressQualifier:string,plcGroup.area:string,plcGroup.description:string,plcGroup.name:string,"
+                    + "plcGroup.pollPeriodMs:integer,plcGroup.readCount:integer,plcGroup.startAddress:integer,"
+                    + "plcRegister.bcdSigned:boolean,plcRegister.bitIndex:integer,plcRegister.byteIndex:integer,"
+                    + "plcRegister.byteOrder:string,plcRegister.charEncoding:string,plcRegister.dataType:string,"
+                    + "plcRegister.description:string,plcRegister.groupName:string,plcRegister.length:integer,"
+                    + "plcRegister.name:string,plcRegister.scale:string,plcRegister.wordOffset:integer,"
+                    + "plcRegister.wordOrder:string,row.description:string,row.enabled:boolean,row.name:string,row.node:string,"
+                    + "row.type:string,row.value:string",
+            Set.of("dcop.calculationRule", "flow.actionDataIndex", "flow.workflowFilter", "mdf.fields", "mdf.template", "mdfFile.problem",
+                    "plcGroup.description", "plcRegister.description", "row.description", "row.value"), null, "MODEL_READ", "MODEL_WRITE"),
     MODEL_PROPOSE_CHANGE("tc.model.proposeChange", ResourceKind.MODEL_NAME, "model:string,changes:string",
             "changeCount:integer,expiresAt:instant,problems:strings,proposalId:string,status:string,warnings:strings",
             Set.of(), null, "MODEL_READ", "MODEL_WRITE");

@@ -126,6 +126,10 @@ public final class ModelDetailResponseSupport {
             "Description"
     );
 
+    /** 저장할 때 기존 행을 키로 찾는 종류의 row ID 앞부분입니다. */
+    static final String WORKFLOW_ROW_ID = "workflow";
+    static final String DCOP_ROW_ID = "dcop";
+
     private ModelDetailResponseSupport() {
     }
 
@@ -400,7 +404,7 @@ public final class ModelDetailResponseSupport {
                 ModelDetailPreviewSupport.buildWorkflowPreviewValues(messageFlow));
         previewValues.add(collect);
         return new ModelDetailRowResponse(
-                modelRowId("workflow", messageFlow.messageFlowKey()),
+                modelRowId(WORKFLOW_ROW_ID, messageFlow.messageFlowKey()),
                 List.copyOf(values),
                 List.copyOf(previewValues)
         );
@@ -429,7 +433,7 @@ public final class ModelDetailResponseSupport {
                     orderRule
             );
         }
-        return new ModelDetailRowResponse(modelRowId("dcop", dcopItem.dcopItemKey()), values);
+        return new ModelDetailRowResponse(modelRowId(DCOP_ROW_ID, dcopItem.dcopItemKey()), values);
     }
 
     private static ModelDetailRowResponse toPlcGroupRow(final UiModelPlcGroup group) {

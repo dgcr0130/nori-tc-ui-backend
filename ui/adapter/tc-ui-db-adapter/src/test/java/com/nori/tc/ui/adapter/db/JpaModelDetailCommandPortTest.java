@@ -46,6 +46,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -83,6 +84,40 @@ class JpaModelDetailCommandPortTest {
         assertEquals("REQ_MDF", captor.getValue().mdfName());
         assertEquals(xml, new String(captor.getValue().mdfFile(), StandardCharsets.UTF_8));
         assertEquals("REQ_MDF", saved.mdfName());
+    }
+
+    @Test
+    @DisplayName("replaceMdfFile은 BOM까지 받은 바이트 그대로 저장하고 형식이 틀리면 400으로 거부합니다")
+    void replaceMdfFileKeepsEveryByte() {
+        final Fixture fixture = new Fixture();
+        when(fixture.modelStore.findByModelVersionKey(101L)).thenReturn(Optional.of(model(101L)));
+        when(fixture.modelMdfStore.findByModelVersionKey(101L)).thenReturn(Optional.of(mdf(55L, 101L, "REQ_MDF", "<mdf/>")));
+        when(fixture.modelMdfStore.upsert(any())).thenReturn(mdf(55L, 101L, "REQ_MDF", "<mdf/>"));
+        final byte[] file = "\uFEFF<mdf>\r\n</mdf> ".getBytes(StandardCharsets.UTF_8);
+
+        fixture.port.replaceMdfFile(101L, "REQ_MDF", file);
+
+        final ArgumentCaptor<UpsertTcModelMdf> captor = ArgumentCaptor.forClass(UpsertTcModelMdf.class);
+        verify(fixture.modelMdfStore).upsert(captor.capture());
+        assertEquals(55L, captor.getValue().mdfKey());
+        assertArrayEquals(file, captor.getValue().mdfFile());
+        assertThrows(UiBadRequestException.class,
+                () -> fixture.port.replaceMdfFile(101L, "REQ_MDF", "<mdf>".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    @DisplayName("키 없이 온 행의 이름이 기존 행과 같으면 그 행을 지우지 않습니다")
+    void rowWithoutKeyKeepsTheExistingRowOfTheSameName() {
+        final Fixture fixture = new Fixture();
+        when(fixture.modelStore.findByModelVersionKey(101L)).thenReturn(Optional.of(model(101L)));
+        when(fixture.modelDcopItemStore.findAllByModelVersionKey(anyLong(), any(PageRequest.class)))
+                .thenReturn(List.of(dcopItem(55L, 101L, "DCOP_SAME"), dcopItem(66L, 101L, "DCOP_REMOVED")));
+
+        fixture.port.saveDetailRows(101L, "dcop-itemes", List.of(new ModelDetailCommandPort.DetailRowCommand(
+                null, Arrays.asList("DCOP_SAME", null, null, null, null, null))));
+
+        verify(fixture.modelDcopItemStore, never()).deleteByDcopItemKey(55L);
+        verify(fixture.modelDcopItemStore).deleteByDcopItemKey(66L);
     }
 
     @Test

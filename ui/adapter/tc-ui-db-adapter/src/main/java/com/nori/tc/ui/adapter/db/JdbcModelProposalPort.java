@@ -145,11 +145,11 @@ public class JdbcModelProposalPort implements ModelProposalPort {
 
     @Override
     public void lockModel(final String modelName, final long versionKey, final Set<String> nodes) {
-        // 편집본을 만들면 Flow를 복제하면서 트리거가 AI 정책을 배타로 잠급니다. 모델을 쥔 채 기다리지 않도록
+        // 편집본을 만들거나 Flow를 바꾸면 트리거가 AI 정책을 배타로 잠급니다. 모델을 쥔 채 기다리지 않도록
         // 행을 바꾸지 않는 문장으로 같은 트리거를 먼저 실행합니다. tc_ai_lock_policy()는 공유 잠금이라 쓸 수 없습니다.
         boolean checkout = jdbc.queryForList("SELECT 1 FROM public.tc_model_version WHERE model_version_key = ? AND upper(model_version) = 'EDIT'",
                 Integer.class, versionKey).isEmpty();
-        if (checkout) jdbc.update("UPDATE public.tc_model_message_flow SET updated_at = updated_at WHERE false");
+        if (checkout || nodes.contains("workflow")) jdbc.update("UPDATE public.tc_model_message_flow SET updated_at = updated_at WHERE false");
         jdbc.queryForList("SELECT model_key FROM public.tc_model WHERE model_name = ? FOR UPDATE", Long.class, modelName);
         // 버전 행을 잠그면 다른 저장이 이 버전에 행을 더하지 못하고, 자식 행을 잠그면 지우지 못합니다.
         jdbc.queryForList("SELECT model_version_key FROM public.tc_model_version WHERE model_version_key = ? FOR UPDATE",
@@ -157,6 +157,16 @@ public class JdbcModelProposalPort implements ModelProposalPort {
         for (String node : nodes) {
             jdbc.queryForList("SELECT 1 FROM " + table(node) + " WHERE model_version_key = ? FOR UPDATE", Integer.class, versionKey);
         }
+        if (nodes.contains("workflow") || nodes.contains("dcop-itemes")) {
+            jdbc.queryForList("SELECT 1 FROM public.tc_model_message_flow_dcop_item WHERE model_version_key = ? FOR UPDATE",
+                    Integer.class, versionKey);
+        }
+    }
+
+    @Override
+    public boolean actionUsed(final String actionName) {
+        return !jdbc.queryForList("SELECT 1 FROM public.tc_model_message_flow WHERE upper(trim(action_name)) = upper(?) LIMIT 1",
+                Integer.class, actionName).isEmpty();
     }
 
     private static String table(final String node) {
@@ -165,6 +175,12 @@ public class JdbcModelProposalPort implements ModelProposalPort {
             case "secs-message" -> "public.tc_model_secs_message";
             case "socket-message" -> "public.tc_model_socket_message";
             case "mes-message" -> "public.tc_model_mes_message";
+            case "variableides" -> "public.tc_model_variableid";
+            case "reportides" -> "public.tc_model_reportid";
+            case "eventides" -> "public.tc_model_eventid";
+            case "workflow" -> "public.tc_model_message_flow";
+            case "dcop-itemes" -> "public.tc_model_dcop_item";
+            case "mdf" -> "public.tc_model_mdf";
             default -> throw new IllegalArgumentException("변경안으로 바꿀 수 없는 종류입니다. node=" + node);
         };
     }

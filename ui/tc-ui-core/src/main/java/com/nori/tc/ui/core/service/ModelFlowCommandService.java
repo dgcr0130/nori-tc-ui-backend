@@ -23,7 +23,7 @@ import java.util.Objects;
  *   <li>본 service — blank / null / EDIT-version / flowId mismatch 등 비즈니스 검증.</li>
  *   <li>web adapter (controller) — {@code workflow_filter} / {@code action_data_index} 의
  *     JSON 스키마 검증 (기존 {@code ModelDetailWorkflowJsonSupport} 재사용). 본 service 는
- *     web adapter 를 의존하지 않으므로 JSON 검증 책임을 갖지 않는다.</li>
+ *     JSON 검증 책임을 갖지 않는다.</li>
  *   <li>db adapter — (workflow_name, message_name) 등 unique constraint 위반은
  *     {@code DbDuplicateKeyException} → {@code UiConflictException} 으로 변환되어 노출.
  *     사전 조회 검증은 race condition 만 늘릴 뿐 제거 못 하므로 수행하지 않는다.</li>

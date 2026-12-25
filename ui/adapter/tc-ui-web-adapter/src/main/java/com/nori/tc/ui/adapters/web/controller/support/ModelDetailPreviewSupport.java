@@ -1,5 +1,6 @@
 package com.nori.tc.ui.adapters.web.controller.support;
 
+import com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport;
 import com.nori.tc.ui.domain.model.UiModelMessageFlow;
 
 import java.util.ArrayList;

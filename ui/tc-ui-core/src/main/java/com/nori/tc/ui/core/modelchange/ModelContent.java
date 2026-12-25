@@ -1,5 +1,6 @@
 package com.nori.tc.ui.core.modelchange;
 
+import com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport;
 import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
 import com.nori.tc.ui.domain.model.UiModelDcopItem;
 import com.nori.tc.ui.domain.model.UiModelEventId;
@@ -22,7 +23,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 /** 모델 버전 하나의 상세 12개 종류 전체입니다. 행의 순서는 화면과 같습니다. */
@@ -33,6 +36,14 @@ public record ModelContent(List<UiModelParam> parameters, List<UiModelSecsMessag
                            List<UiModelMdf> mdfs, List<UiModelDcopItem> dcopItems,
                            List<UiModelPlcGroup> plcGroups, List<UiModelPlcRegister> plcRegisters) {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * MDF 파일을 업무 서버의 규칙으로 읽은 결과입니다.
+     *
+     * @param document 읽지 못했으면 null입니다.
+     * @param problem 읽지 못한 이유이며, 읽었으면 null입니다.
+     */
+    public record Mdf(String name, MdfDocument document, String problem) {}
 
     static ModelContent load(final ModelDetailQueryPort details, final long versionKey) {
         return new ModelContent(details.findParamsByModelVersionKey(versionKey),
@@ -48,6 +59,32 @@ public record ModelContent(List<UiModelParam> parameters, List<UiModelSecsMessag
                 details.findDcopItemsByModelVersionKey(versionKey),
                 details.findPlcGroupsByModelVersionKey(versionKey),
                 details.findPlcRegistersByModelVersionKey(versionKey));
+    }
+
+    /** MDF 파일이 없으면 비어 있습니다. */
+    public Optional<Mdf> mdf() {
+        return mdfs.stream().findFirst().map(file -> {
+            try {
+                return new Mdf(file.mdfName(), MdfDocument.read(file.mdfFile()), null);
+            } catch (IllegalArgumentException unreadable) {
+                return new Mdf(file.mdfName(), null, unreadable.getMessage());
+            }
+        });
+    }
+
+    /** 쉼표로 이은 ID 목록을 나눕니다. Report의 변수와 Event의 Report를 이렇게 적습니다. */
+    public static List<String> ids(final String joined) {
+        return joined == null ? List.of()
+                : Arrays.stream(joined.split(",")).map(String::trim).filter(id -> !id.isEmpty()).toList();
+    }
+
+    /** 이미 저장된 Flow가 가리키는 MDF 메시지 이름입니다. 가리키지 않거나 dataIndex를 읽지 못하면 null입니다. */
+    public static String mdfTemplateName(final String storedDataIndex) {
+        try {
+            return ModelDetailWorkflowJsonSupport.mdfTemplateName(storedDataIndex);
+        } catch (IllegalArgumentException | JacksonException unreadable) {
+            return null;
+        }
     }
 
     /** 종류의 행 수입니다. mdf는 파일 수입니다. */

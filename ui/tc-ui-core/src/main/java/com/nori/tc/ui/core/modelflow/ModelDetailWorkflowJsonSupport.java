@@ -1,4 +1,4 @@
-package com.nori.tc.ui.adapters.web.controller.support;
+package com.nori.tc.ui.core.modelflow;
 
 /**
  * Model workflow 상세 화면에서 사용하는 JSON 계약 facade 입니다.
@@ -47,5 +47,16 @@ public final class ModelDetailWorkflowJsonSupport {
 
     public static void validateActionDataIndex(final String actionDataIndex) {
         ModelDetailWorkflowJsonValidator.validateActionDataIndex(actionDataIndex);
+    }
+
+    /**
+     * action_data_index 가 가리키는 MDF 메시지 이름입니다. 가리키지 않으면 null 입니다.
+     *
+     * @throws IllegalArgumentException 저장할 수 없는 action_data_index 일 때
+     */
+    public static String mdfTemplateName(final String actionDataIndex) {
+        final ModelDetailWorkflowJsonParser.ParsedActionDataIndex parsed =
+                ModelDetailWorkflowJsonParser.parseActionDataIndex(actionDataIndex);
+        return parsed == null ? null : parsed.mdfTemplateName();
     }
 }

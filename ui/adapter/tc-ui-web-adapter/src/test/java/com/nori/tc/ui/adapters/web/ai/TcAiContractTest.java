@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** 공유 골든 픽스처(설계 3.10)와 TC 웹 어댑터의 실제 등록 Bean으로 만든 호스트 계약을 대조합니다. */
 class TcAiContractTest {
-    private static final String FIXTURE_SHA256 = "d6c902deb85891736791b11dd777757bed58244f270fde1dab607e936844f57b";
-    private static final String TC_CONTRACT_DIGEST = "6bf3776547dee96e50de90f8a3dc58d096f8c92bb5f74cf58e4ff61628c90bd4";
+    private static final String FIXTURE_SHA256 = "3ddc4398ba2cb98575b2d4bf276c67f2339d05c14ef80e8ed4db602109083ba9";
+    private static final String TC_CONTRACT_DIGEST = "e79365be938789d6aff3899f6d9ff592ae5ed16e0732aade5d3f0731f69a5cec";
 
     @Test
     void tcContractMatchesGoldenBytesAndDigest() throws IOException {

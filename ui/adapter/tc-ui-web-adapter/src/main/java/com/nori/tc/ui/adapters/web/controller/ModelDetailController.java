@@ -110,7 +110,8 @@ public class ModelDetailController {
                 normalizedRows == null
                         ? List.of()
                         : normalizedRows.stream()
-                                .map(row -> new ModelDetailCommandPort.DetailRowCommand(row.id(), row.values()))
+                                .map(row -> new ModelDetailCommandPort.DetailRowCommand(
+                                        ModelControllerRequestSupport.storedRowKey(normalizedNode, row.id()), row.values()))
                                 .toList()
         );
 

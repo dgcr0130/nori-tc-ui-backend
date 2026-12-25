@@ -1,4 +1,4 @@
-package com.nori.tc.ui.adapters.web.controller.support;
+package com.nori.tc.ui.core.modelflow;
 
 /**
  * workflow/action_data_index 저장 검증을 담당합니다.

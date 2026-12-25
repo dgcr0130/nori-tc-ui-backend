@@ -10,6 +10,9 @@ import java.util.function.Supplier;
 /** 모델 변경안 원장과, 변경안을 적용하는 동안의 트랜잭션·잠금입니다. */
 public interface ModelProposalPort {
 
+    /** 어느 모델이든 그 action을 쓰는 Flow가 있으면 참입니다. 업무 서버처럼 대소문자를 구분하지 않습니다. */
+    boolean actionUsed(String actionName);
+
     /** 이름이 같은 모델의 편집본입니다. 편집본이 없으면 최신 버전이고, 모델이 없으면 비어 있습니다. */
     Optional<UiModel> findCurrentVersion(String modelName);
 

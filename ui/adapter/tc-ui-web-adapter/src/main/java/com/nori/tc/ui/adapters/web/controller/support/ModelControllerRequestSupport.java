@@ -2,6 +2,7 @@ package com.nori.tc.ui.adapters.web.controller.support;
 
 import com.nori.tc.ui.adapters.web.dto.request.ModelDetailSaveRequest;
 import com.nori.tc.ui.core.exception.UiBadRequestException;
+import com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport;
 import com.nori.tc.ui.domain.auth.UserPrincipal;
 import com.nori.tc.ui.domain.model.UiModel;
 import org.slf4j.Logger;
@@ -19,6 +20,8 @@ public final class ModelControllerRequestSupport {
 
     private static final String EDIT_MODEL_VERSION = "EDIT";
     private static final String DEFAULT_MDF_NAME = "MDF";
+    /** 화면이 저장하지 않은 새 행에 붙이는 ID의 앞부분입니다. */
+    private static final String NEW_ROW_ID_PREFIX = "detail-";
     private static final int SECS_WORKFLOW_FILTER_VALUE_INDEX = 4;
     private static final int SECS_ACTION_DATA_INDEX_VALUE_INDEX = 6;
 
@@ -113,7 +116,7 @@ public final class ModelControllerRequestSupport {
     }
 
     /**
-     * SOCKET 모델의 dcop item values(6개)를 DB 저장 계층이 기대하는 7개 형식으로 확장합니다.
+     * SOCKET 모델의 dcop item values(5개)를 DB 저장 계층이 기대하는 6개 형식(두 번째가 eventId)으로 확장합니다.
      */
     public static List<ModelDetailSaveRequest.ModelDetailSaveRowItem> expandSocketDcopItemValues(
             final List<ModelDetailSaveRequest.ModelDetailSaveRowItem> rows
@@ -126,16 +129,32 @@ public final class ModelControllerRequestSupport {
                     final List<String> original = row.values() == null ? List.of() : row.values();
                     final List<String> expanded = List.of(
                             getOrEmpty(original, 0),
-                            getOrEmpty(original, 1),
                             "",
+                            getOrEmpty(original, 1),
                             getOrEmpty(original, 2),
                             getOrEmpty(original, 3),
-                            getOrEmpty(original, 4),
-                            getOrEmpty(original, 5)
+                            getOrEmpty(original, 4)
                     );
                     return new ModelDetailSaveRequest.ModelDetailSaveRowItem(row.id(), expanded);
                 })
                 .toList();
+    }
+
+    /**
+     * 화면이 보낸 row ID를 저장 계층이 받는 기존 행의 키로 바꿉니다. 새 행이면 null입니다.
+     *
+     * <p>상세 조회 응답은 키 앞에 종류를 붙이고({@code dcop:12}), 화면은 그 값을 그대로 돌려보냅니다.</p>
+     */
+    public static String storedRowKey(final String detailNode, final String rowId) {
+        if (rowId == null || rowId.startsWith(NEW_ROW_ID_PREFIX)) {
+            return null;
+        }
+        final String prefix = switch (detailNode) {
+            case "workflow" -> ModelDetailResponseSupport.WORKFLOW_ROW_ID;
+            case "dcop-itemes" -> ModelDetailResponseSupport.DCOP_ROW_ID;
+            default -> null;
+        };
+        return prefix != null && rowId.startsWith(prefix + ":") ? rowId.substring(prefix.length() + 1) : rowId;
     }
 
     /**

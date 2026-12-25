@@ -1,12 +1,17 @@
 package com.nori.tc.ui.core.modelchange;
 
+import com.nori.tc.ui.core.modelchange.ModelRow.Key;
+import com.nori.tc.ui.domain.common.model.UiProtocolType;
+import com.nori.tc.ui.domain.common.model.UiVariableIdType;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
@@ -16,23 +21,23 @@ import tools.jackson.databind.json.JsonMapper;
 final class ModelChangeParser {
     static final int MAX_CHANGES = 8;
     private static final Set<String> FIELDS = Set.of("op", "node", "name", "workflowName", "type", "like", "cells");
+    private static final Set<String> LIKE_FIELDS = Set.of("workflowName", "type", "name");
+    private static final List<String> VARIABLE_TYPES = Arrays.stream(UiVariableIdType.values()).map(Enum::name).toList();
     private static final JsonMapper JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     // DB가 저장하지 못하는 글자(NUL, 짝이 맞지 않는 surrogate)와 표의 한 칸에 넣을 수 없는 제어 문자입니다.
     private static final Pattern FORBIDDEN_IN_NAME = Pattern.compile("\\p{Cc}|\\p{Cs}");
     private static final Pattern FORBIDDEN_IN_VALUE = Pattern.compile("[\\p{Cc}&&[^\\n\\r\\t]]|\\p{Cs}");
-    /** 공통 저장소가 이름 길이를 UTF-16 단위로, DB가 값 길이를 글자 단위로 셉니다. */
-    private static final int MAX_NAME_LENGTH = 1000;
-    private static final int MAX_VALUE_LENGTH = 2000;
 
     record Parsed(List<ModelChange> changes, List<String> problems) {}
 
+    private final UiProtocolType commInterface;
     private final List<ModelChange> changes = new ArrayList<>();
     private final List<String> problems = new ArrayList<>();
 
-    private ModelChangeParser() {}
+    private ModelChangeParser(final UiProtocolType commInterface) { this.commInterface = commInterface; }
 
-    static Parsed parse(final String text) {
-        var parser = new ModelChangeParser();
+    static Parsed parse(final String text, final UiProtocolType commInterface) {
+        var parser = new ModelChangeParser(commInterface);
         parser.read(text);
         return new Parsed(parser.changes, parser.problems);
     }
@@ -58,7 +63,8 @@ final class ModelChangeParser {
             var change = change(root.get(index), (index + 1) + "번째 변경");
             if (change == null) continue;
             if (!keys.add(key(change))) {
-                problems.add(ModelChangeText.target(change.node(), change.name()) + " 변경이 두 번 들어 있습니다. 하나로 합쳐 주세요.");
+                problems.add(ModelChangeText.target(ModelTable.find(change.node()),
+                        new Key(change.workflowName(), change.type(), change.name())) + " 변경이 두 번 들어 있습니다. 하나로 합쳐 주세요.");
             }
             changes.add(change);
         }
@@ -92,32 +98,70 @@ final class ModelChangeParser {
             return rejected(ModelChangeText.isNode(node) ? node + " 변경은 아직 지원하지 않습니다."
                     : label + "의 종류를 알 수 없습니다.");
         }
-        String name = source.get("name").isString() ? source.get("name").asString().trim() : "";
-        if (name.isEmpty()) return rejected(label + "에 " + node + " 이름이 없습니다.");
-        if (FORBIDDEN_IN_NAME.matcher(name).find()) {
-            return rejected(label + "의 " + node + " 이름에 쓸 수 없는 글자가 있습니다.");
+        if (!ModelTable.nodes(commInterface).contains(node)) {
+            return rejected("이 모델의 통신 방식(" + commInterface + ")에는 " + node + " 종류가 없습니다.");
         }
-        String target = ModelChangeText.target(node, name);
-        if (name.length() > MAX_NAME_LENGTH) {
-            return rejected(target + " 이름이 너무 깁니다. " + MAX_NAME_LENGTH + "자까지 쓸 수 있습니다.");
-        }
-        if (!source.get("workflowName").isNull() || !source.get("type").isNull() || !source.get("like").isNull()) {
-            return rejected(target + " 변경에는 업무 이름, 종류, 본뜰 행을 쓸 수 없습니다.");
+        var key = key(source, table, label);
+        if (key == null) return null;
+        String target = ModelChangeText.target(table, key);
+        ModelChange.Like like = null;
+        if (!source.get("like").isNull()) {
+            if (op != ModelChange.Op.ADD) return rejected(target + "에는 본뜰 행을 적을 수 없습니다. 본뜨기는 추가할 때만 됩니다.");
+            if (!source.get("like").isObject() || !Set.copyOf(source.get("like").propertyNames()).equals(LIKE_FIELDS)) {
+                return rejected(target + "의 본뜰 행은 workflowName, type, name 칸으로 적어야 합니다.");
+            }
+            var liked = key(source.get("like"), table, label + "의 본뜰 행");
+            if (liked == null) return null;
+            like = new ModelChange.Like(liked.workflowName(), liked.type(), liked.name());
         }
         var cells = cells(source.get("cells"), table, target);
         if (cells == null) return null;
         if (op == ModelChange.Op.REMOVE && !cells.isEmpty()) {
             return rejected(target + " 삭제에는 값을 적을 수 없습니다.");
         }
-        return new ModelChange(op, node, name, null, null, cells);
+        return new ModelChange(op, node, key.name(), key.workflowName(), key.type(), like, cells);
+    }
+
+    /** 행을 구분하는 이름을 읽습니다. 틀리면 이유를 남기고 null을 돌려줍니다. */
+    private Key key(final JsonNode source, final ModelTable table, final String label) {
+        String node = table.node();
+        String name = source.get("name").isString() ? source.get("name").asString().trim() : "";
+        if (name.isEmpty()) return invalid(label + "에 " + node + " 이름이 없습니다.");
+        String workflowName = null;
+        if (table.usesWorkflowName()) {
+            workflowName = source.get("workflowName").isString() ? source.get("workflowName").asString().trim() : "";
+            if (workflowName.isEmpty()) return invalid(label + "에 workflow 업무 이름(workflowName)이 없습니다.");
+        } else if (!source.get("workflowName").isNull()) {
+            return invalid(label + "에 업무 이름을 쓸 수 없습니다. 업무 이름은 workflow에만 씁니다.");
+        }
+        String type = null;
+        if (table.usesType()) {
+            type = source.get("type").isString() ? source.get("type").asString() : "";
+            if (!VARIABLE_TYPES.contains(type)) {
+                return invalid(label + "의 변수 종류(type)는 " + String.join(", ", VARIABLE_TYPES) + " 가운데 하나여야 합니다.");
+            }
+        } else if (!source.get("type").isNull()) {
+            return invalid(label + "에 종류(type)를 쓸 수 없습니다. 종류는 variableides에만 씁니다.");
+        }
+        var key = new Key(workflowName, type, name);
+        for (String part : key.parts()) {
+            if (FORBIDDEN_IN_NAME.matcher(part).find()) return invalid(label + "의 " + node + " 이름에 쓸 수 없는 글자가 있습니다.");
+            // 공통 저장소가 이름 길이를 UTF-16 단위로 셉니다.
+            if (part.length() > table.maxNameLength()) {
+                return invalid(ModelChangeText.target(table, key) + " 이름이 너무 깁니다. " + table.maxNameLength() + "자까지 쓸 수 있습니다.");
+            }
+        }
+        return key;
     }
 
     private Map<String, String> cells(final JsonNode source, final ModelTable table, final String target) {
         var cells = new LinkedHashMap<String, String>();
+        var columns = table.columns(commInterface).stream()
+                .collect(Collectors.toMap(ModelColumn::name, column -> column, (first, same) -> first, LinkedHashMap::new));
         for (var cell : source.properties()) {
             String column = cell.getKey();
-            if (!table.columns().contains(column)) {
-                rejected(target + "에 없는 칸입니다. 쓸 수 있는 칸: " + String.join(", ", table.columns()));
+            if (!columns.containsKey(column)) {
+                rejected(target + "에 없는 칸입니다. 쓸 수 있는 칸: " + String.join(", ", columns.keySet()));
                 return null;
             }
             if (!cell.getValue().isString() && !cell.getValue().isNull()) {
@@ -129,17 +173,23 @@ final class ModelChangeParser {
                 rejected(target + "의 " + column + " 값에 쓸 수 없는 글자가 있습니다.");
                 return null;
             }
-            if (value.codePointCount(0, value.length()) > MAX_VALUE_LENGTH) {
-                rejected(target + "의 " + column + " 값이 너무 깁니다. " + MAX_VALUE_LENGTH + "자까지 쓸 수 있습니다.");
+            try {
+                cells.put(column, value.isEmpty() ? null : columns.get(column).read(value));
+            } catch (IllegalArgumentException invalid) {
+                rejected(target + "의 " + column + " " + invalid.getMessage());
                 return null;
             }
-            cells.put(column, value.isEmpty() ? null : value);
         }
         return cells;
     }
 
     private ModelChange rejected(final String problem) {
-        problems.add(problem);
+        problems.add(ModelChangeText.sentence(problem));
+        return null;
+    }
+
+    private Key invalid(final String problem) {
+        rejected(problem);
         return null;
     }
 }

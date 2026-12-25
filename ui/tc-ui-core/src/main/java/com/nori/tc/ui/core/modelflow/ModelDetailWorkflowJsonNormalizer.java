@@ -1,4 +1,4 @@
-package com.nori.tc.ui.adapters.web.controller.support;
+package com.nori.tc.ui.core.modelflow;
 
 /**
  * workflow JSON 입력 정규화를 담당합니다.

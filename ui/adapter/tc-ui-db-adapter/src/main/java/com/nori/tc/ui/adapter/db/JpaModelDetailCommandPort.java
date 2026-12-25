@@ -191,12 +191,29 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
         ensureModelExists(modelVersionKey);
         validateXmlWellFormed(normalizedXml, modelVersionKey, normalizedMdfName);
 
+        return storeMdf(modelVersionKey, normalizedMdfName, normalizedXml.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 같은 형식 검증을 거친 MDF 파일을 BOM까지 받은 그대로 저장합니다.
+     */
+    @Override
+    @Transactional
+    public void replaceMdfFile(final long modelVersionKey, final String mdfName, final byte[] mdfFile) {
+        validateModelVersionKey(modelVersionKey);
+        final String normalizedMdfName = normalizeRequiredText(mdfName, "mdfName");
+        ensureModelExists(modelVersionKey);
+        validateXmlWellFormed(decodeUtf8Xml(mdfFile), modelVersionKey, normalizedMdfName);
+        storeMdf(modelVersionKey, normalizedMdfName, mdfFile);
+    }
+
+    private UiModelMdf storeMdf(final long modelVersionKey, final String mdfName, final byte[] mdfFile) {
         final Optional<TcModelMdf> existingMdf = modelMdfStore.findByModelVersionKey(modelVersionKey);
         final UpsertTcModelMdf command = new UpsertTcModelMdf(
                 existingMdf.map(TcModelMdf::mdfKey).orElse(null),
                 modelVersionKey,
-                normalizedMdfName,
-                normalizedXml.getBytes(StandardCharsets.UTF_8)
+                mdfName,
+                mdfFile
         );
 
         final TcModelMdf saved = modelMdfStore.upsert(command);
@@ -337,10 +354,14 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
                         .collect(Collectors.toMap(TcModelMessageFlow::messageFlowKey, Function.identity()));
 
         final Set<Long> retainedKeys = new HashSet<>();
+        // 키 없이 온 행은 저장소가 이름으로 기존 행을 찾아 고칩니다. 그 행을 요청에 없는 행으로 보고 지우면 안 됩니다.
+        final Set<List<String>> namesWithoutKey = new HashSet<>();
         for (final DetailRowCommand row : rows) {
             final Long messageFlowKey = resolveExistingKey(row, existingByKey.keySet(), "workflow");
             if (messageFlowKey != null) {
                 retainedKeys.add(messageFlowKey);
+            } else {
+                namesWithoutKey.add(List.of(requiredCell(row, 0, "workflowName"), requiredCell(row, 1, "messageName")));
             }
             modelMessageFlowStore.upsert(new UpsertTcModelMessageFlow(
                     messageFlowKey,
@@ -355,8 +376,10 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
             ));
         }
 
-        existingByKey.keySet().stream()
-                .filter(key -> !retainedKeys.contains(key))
+        existingByKey.values().stream()
+                .filter(flow -> !retainedKeys.contains(flow.messageFlowKey())
+                        && !namesWithoutKey.contains(List.of(flow.workflowName(), flow.messageName())))
+                .map(TcModelMessageFlow::messageFlowKey)
                 .forEach(modelMessageFlowStore::deleteByMessageFlowKey);
     }
 
@@ -382,10 +405,14 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
                         .collect(Collectors.toMap(TcModelDcopItem::dcopItemKey, Function.identity()));
 
         final Set<Long> retainedKeys = new HashSet<>();
+        // 키 없이 온 행은 저장소가 이름으로 기존 행을 찾아 고칩니다. 그 행을 요청에 없는 행으로 보고 지우면 안 됩니다.
+        final Set<String> namesWithoutKey = new HashSet<>();
         for (final DetailRowCommand row : rows) {
             final Long dcopItemKey = resolveExistingKey(row, existingByKey.keySet(), "dcop");
             if (dcopItemKey != null) {
                 retainedKeys.add(dcopItemKey);
+            } else {
+                namesWithoutKey.add(requiredCell(row, 0, "dcopItemName"));
             }
             modelDcopItemStore.upsert(new UpsertTcModelDcopItem(
                     dcopItemKey,
@@ -401,8 +428,9 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
             ));
         }
 
-        existingByKey.keySet().stream()
-                .filter(key -> !retainedKeys.contains(key))
+        existingByKey.values().stream()
+                .filter(item -> !retainedKeys.contains(item.dcopItemKey()) && !namesWithoutKey.contains(item.dcopItemName()))
+                .map(TcModelDcopItem::dcopItemKey)
                 .forEach(modelDcopItemStore::deleteByDcopItemKey);
     }
 

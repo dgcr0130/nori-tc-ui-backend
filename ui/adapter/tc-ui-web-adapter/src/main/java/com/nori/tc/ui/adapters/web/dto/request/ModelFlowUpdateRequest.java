@@ -13,7 +13,7 @@ import java.util.List;
  * CRUD 는 기존 {@code PUT /details/dcop-itemes} 흐름을 그대로 사용합니다.</p>
  *
  * <p>{@code workflowFilter} 와 {@code actionDataIndex} 는 raw JSON 문자열로 받습니다.
- * Controller 가 호출 전 {@link com.nori.tc.ui.adapters.web.controller.support.ModelDetailWorkflowJsonSupport}
+ * Controller 가 호출 전 {@link com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport}
  * 로 스키마 검증을 수행하며, 비즈니스 검증은 service 가 담당합니다.</p>
  *
  * @param workflowName    Identity 섹션 — Workflow 명

@@ -1,6 +1,5 @@
 package com.nori.tc.ui.adapters.web.controller;
 
-import com.nori.tc.ui.adapters.web.controller.support.ModelDetailWorkflowJsonSupport;
 import com.nori.tc.ui.adapters.web.dto.request.ModelFlowCreateRequest;
 import com.nori.tc.ui.adapters.web.dto.request.ModelFlowUpdateRequest;
 import com.nori.tc.ui.adapters.web.dto.response.ApiResponse;
@@ -8,6 +7,7 @@ import com.nori.tc.ui.adapters.web.dto.response.ModelFlowCreatedResponse;
 import com.nori.tc.ui.adapters.web.dto.response.ModelFlowDetailResponse;
 import com.nori.tc.ui.adapters.web.dto.response.ModelFlowListResponse;
 import com.nori.tc.ui.core.exception.UiBadRequestException;
+import com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport;
 import com.nori.tc.ui.core.service.ModelFlowCommandService;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.domain.model.UiMessageFlow;

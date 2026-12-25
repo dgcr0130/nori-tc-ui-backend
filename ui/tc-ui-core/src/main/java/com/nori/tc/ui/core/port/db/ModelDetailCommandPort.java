@@ -35,6 +35,13 @@ public interface ModelDetailCommandPort {
     UiModelMdf saveMdf(long modelVersionKey, String mdfName, byte[] mdfFile);
 
     /**
+     * 이미 저장된 MDF의 일부를 고친 파일을 저장합니다.
+     *
+     * <p>{@link #saveMdf}와 같은 검증을 하지만 BOM을 떼지 않고 받은 바이트를 그대로 저장합니다.</p>
+     */
+    void replaceMdfFile(long modelVersionKey, String mdfName, byte[] mdfFile);
+
+    /**
      * 일반 상세 테이블 row 저장 명령입니다.
      *
      * @param id 기존 row 식별자. 신규 row는 null/blank 허용

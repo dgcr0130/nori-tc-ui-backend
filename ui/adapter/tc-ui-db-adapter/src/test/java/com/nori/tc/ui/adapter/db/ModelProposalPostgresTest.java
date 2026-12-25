@@ -17,6 +17,7 @@ import com.nori.tc.ui.core.port.db.ModelCrudPort;
 import com.nori.tc.ui.core.port.db.ModelDetailCommandPort;
 import com.nori.tc.ui.core.port.db.ModelDetailCommandPort.DetailRowCommand;
 import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
+import com.nori.tc.ui.core.port.db.ModelFlowCommandPort;
 import com.nori.tc.ui.core.port.db.ModelProposalPort;
 import com.nori.tc.ui.core.port.db.ModelRootCommandPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
@@ -30,12 +31,14 @@ import com.nori.tc.ui.domain.auth.UiUserAccount;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
 import jakarta.persistence.EntityManager;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -119,7 +122,7 @@ class ModelProposalPostgresTest {
     @EntityScan("com.nori.tc.db.jpa.common.entity")
     @EnableJpaRepositories("com.nori.tc.db.jpa.common.repository")
     @Import({TcDbJpaStoreConfiguration.class, TcDbJpaMapperConfiguration.class, JpaModelManagementPort.class, JpaModelDetailCommandPort.class,
-            JpaModelDetailQueryPort.class, JpaModelCrudPort.class, JpaEqpQueryPort.class})
+            JpaModelDetailQueryPort.class, JpaModelFlowCommandPort.class, JpaModelCrudPort.class, JpaEqpQueryPort.class})
     static class TestApp {
         @Bean UserPort users() {
             var users = mock(UserPort.class);
@@ -133,8 +136,9 @@ class ModelProposalPostgresTest {
         }
 
         @Bean ModelProposalService service(ModelProposalPort proposals, ModelCrudPort models, ModelDetailQueryPort details,
-                                           ModelDetailCommandPort commands, ModelBranchCommandPort branches, EqpQueryPort equipment, UserPort users) {
-            return new ModelProposalService(proposals, models, details, commands, branches, equipment, users);
+                                           ModelDetailCommandPort commands, ModelFlowCommandPort flows, ModelBranchCommandPort branches,
+                                           EqpQueryPort equipment, UserPort users) {
+            return new ModelProposalService(proposals, models, details, commands, flows, branches, equipment, users);
         }
     }
 
@@ -512,6 +516,225 @@ class ModelProposalPostgresTest {
         assertEquals(Status.APPLIED, applying.get(20, TimeUnit.SECONDS).status());
     }
 
+    @Test
+    void messageEventItemMdfAndFlowAreAddedTogetherAndEverythingElseStays() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        var before = untouched(edit);
+        // Flow를 가장 먼저 적어도 가리키는 것들이 먼저 저장됩니다.
+        var proposal = propose("[" + change("ADD", "workflow", "S9F9", "NEW", null, null, "{\"eventId\":\"E9\",\"transactionId\":\"T9\",\"actionName\":\"SEND\","
+                + "\"actionDataIndex\":\"{\\\"mdfTemplateName\\\":\\\"M9\\\",\\\"fields\\\":{}}\",\"dcopItems\":\"[\\\"PRESS\\\",\\\"D9\\\"]\"}") + ","
+                + change("ADD", "mdf", "M9", null, null, null, "{\"target\":\"EQP\",\"template\":\"S9F10 <A>\"}") + ","
+                + change("ADD", "dcop-itemes", "D9", null, null, null, "{\"eventId\":\"E9\",\"variableId\":\"V9\",\"collectionRule\":\"LAST\",\"orderRule\":\"3\"}") + ","
+                + change("ADD", "eventides", "E9", null, null, null, "{\"reportId\":\"R9\"}") + "," + change("ADD", "reportides", "R9", null, null, null, "{\"variableId\":\"V9\"}") + ","
+                + change("ADD", "variableides", "V9", null, "DVID", null, "{}") + "," + change("ADD", "secs-message", "S9F9", "{\"description\":\"새 메시지\"}") + "]");
+        assertEquals(List.of("action 이름 'SEND'은(는) 어느 모델의 Flow에서도 쓴 적이 없습니다. 업무 서버에 있는 이름인지 확인해 주세요."), proposal.warnings());
+        service.apply(proposal.id(), KIM, "kim");
+
+        assertEquals(before, untouched(edit).subList(0, before.size()));
+        assertEquals(List.of("NEW|S9F9|E9|T9|-|SEND|{\"mdfTemplateName\":\"M9\",\"fields\":{}}"), flows(edit).subList(2, 3));
+        assertEquals(List.of("TEMP|WORK_IN", "D9|NEW", "PRESS|NEW"), links(edit));
+        assertEquals("D9|E9|V9|LAST|-|3", items(edit).getLast());
+        assertEquals(List.of("DVID:V9"), rows("SELECT variable_id_type || ':' || variable_id FROM tc_model_variableid WHERE model_version_key = ? AND variable_id = 'V9'", edit));
+        assertEquals(List.of("R9:V9:true"), rows("SELECT report_id || ':' || variable_id || ':' || enabled FROM tc_model_reportid WHERE model_version_key = ? AND report_id = 'R9'", edit));
+        assertEquals(List.of("E9:R9:true"), rows("SELECT event_id || ':' || report_id || ':' || enabled FROM tc_model_eventid WHERE model_version_key = ? AND event_id = 'E9'", edit));
+        assertEquals(MDF.replace("\r\n</mdf>", "\r\n  <message name=\"M9\" target=\"EQP\" output=\"RAW_MESSAGE\">\r\n    <template>S9F10 &lt;A&gt;</template>\r\n  </message>\r\n</mdf>"), mdf(edit));
+        assertEquals("REQ_MDF", rows("SELECT mdf_name FROM tc_model_mdf WHERE model_version_key = ?", edit).getFirst());
+        assertEquals(proposal.preview(), service.find(proposal.id(), KIM).preview());
+        assertEquals(proposal.changes(), service.find(proposal.id(), KIM).changes());
+    }
+
+    @Test
+    void everyKindIsChangedInItsOwnRowOnly() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        var keys = rows("SELECT 'F' || message_flow_key FROM tc_model_message_flow WHERE model_version_key = ? ORDER BY 1", edit);
+        var itemKeys = rows("SELECT dcop_item_name || dcop_item_key FROM tc_model_dcop_item WHERE model_version_key = ? ORDER BY 1", edit);
+        service.apply(propose("[" + change("SET", "variableides", "1001", null, "SVID", null, "{\"description\":\"새 설명\"}") + ","
+                + change("SET", "reportides", "R1", null, null, null, "{\"enabled\":\"false\"}") + "," + change("SET", "eventides", "E1", null, null, null, "{\"description\":\"설명\"}") + ","
+                + change("SET", "dcop-itemes", "TEMP", null, null, null, "{\"orderRule\":null,\"collectionRule\":\"MAX\"}") + ","
+                + change("SET", "mdf", "LOAD_MES", null, null, null, "{\"fields\":\"[{\\\"name\\\":\\\"A\\\",\\\"var\\\":\\\"a\\\",\\\"required\\\":false}]\"}") + ","
+                + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"actionName\":\"ACT2\",\"workflowFilter\":null}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("SVID:1001:새 설명", "DVID:1001:-"),
+                rows("SELECT variable_id_type || ':' || variable_id || ':' || coalesce(description, '-') FROM tc_model_variableid WHERE model_version_key = ? ORDER BY variable_key", edit));
+        assertEquals(List.of("R1:1001:false"), rows("SELECT report_id || ':' || variable_id || ':' || enabled FROM tc_model_reportid WHERE model_version_key = ?", edit));
+        assertEquals(List.of("E1:R1:설명"), rows("SELECT event_id || ':' || report_id || ':' || description FROM tc_model_eventid WHERE model_version_key = ?", edit));
+        assertEquals(List.of("TEMP|E1|1001|MAX|x*2|-", "PRESS|-|-|-|-|2"), items(edit));
+        assertEquals(List.of("WORK_IN|S6F11|E1|T|-|ACT2|" + INDEX, "WORK_OUT|S6F11|-|-|-|ACT|-"), flows(edit));
+        // 적지 않은 연결은 그대로입니다.
+        assertEquals(List.of("TEMP|WORK_IN"), links(edit));
+        assertEquals(keys, rows("SELECT 'F' || message_flow_key FROM tc_model_message_flow WHERE model_version_key = ? ORDER BY 1", edit));
+        assertEquals(itemKeys, rows("SELECT dcop_item_name || dcop_item_key FROM tc_model_dcop_item WHERE model_version_key = ? ORDER BY 1", edit));
+        assertTrue(mdf(edit).startsWith(MDF.substring(0, MDF.indexOf("<message"))) && mdf(edit).endsWith(MDF.substring(MDF.indexOf("</message>"))), mdf(edit));
+
+        service.apply(propose("next", "[" + change("REMOVE", "variableides", "1001", null, "SVID", null, "{}") + "," + change("REMOVE", "reportides", "R1", "{}") + ","
+                + change("REMOVE", "eventides", "E1", "{}") + "," + change("REMOVE", "dcop-itemes", "TEMP", "{}") + "," + change("REMOVE", "mdf", "PING_EQP", "{}") + ","
+                + change("REMOVE", "workflow", "S6F11", "WORK_OUT", null, null, "{}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("DVID"), rows("SELECT variable_id_type FROM tc_model_variableid WHERE model_version_key = ?", edit));
+        assertEquals(0, count("SELECT count(*) FROM tc_model_reportid WHERE model_version_key = ?", edit) + count("SELECT count(*) FROM tc_model_eventid WHERE model_version_key = ?", edit));
+        assertEquals(List.of("PRESS|-|-|-|-|2"), items(edit));
+        assertEquals(List.of(), links(edit));
+        assertEquals(1, flows(edit).size());
+        assertFalse(mdf(edit).contains("PING_EQP"));
+    }
+
+    @Test
+    void writtenConnectionsReplaceTheOldOnesAndEmptyRemovesThem() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        service.apply(propose("[" + change("ADD", "dcop-itemes", "D9", "{}") + ","
+                + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"dcopItems\":\"[\\\"D9\\\",\\\"TEMP\\\"]\"}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("D9|WORK_IN", "TEMP|WORK_IN"), links(edit));
+        service.apply(propose("next", "[" + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"dcopItems\":\"[\\\"PRESS\\\"]\"}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("PRESS|WORK_IN"), links(edit));
+        service.apply(propose("last", "[" + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"dcopItems\":null}") + "]").id(), KIM, "kim");
+        assertEquals(List.of(), links(edit));
+        assertEquals("WORK_IN|S6F11|E1|T|{\"and\":[]}|ACT|" + INDEX, flows(edit).getFirst());
+    }
+
+    @Test
+    void copiedFlowAndItemTakeTheSourceValues() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        var before = untouched(edit);
+        service.apply(propose("[" + change("ADD", "workflow", "MES_A", "WORK_IN", null, "{\"workflowName\":\"WORK_IN\",\"type\":null,\"name\":\"S6F11\"}", "{\"transactionId\":null}") + ","
+                + change("ADD", "dcop-itemes", "TEMP2", null, null, "{\"workflowName\":null,\"type\":null,\"name\":\"TEMP\"}", "{\"variableId\":\"1001 새\"}") + "]").id(), KIM, "kim");
+        assertEquals(before, untouched(edit).subList(0, before.size()));
+        assertEquals("WORK_IN|MES_A|E1|-|{\"and\":[]}|ACT|" + INDEX, flows(edit).getLast());
+        assertEquals("TEMP2|E1|1001 새|LAST|x*2|1", items(edit).getLast());
+        assertEquals(2, links(edit).size());
+    }
+
+    @Test
+    void flowThatAlreadyExistsIsNeverOverwritten() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        var flows = flows(edit);
+        var answer = service.propose("job", KIM, model, "[" + change("ADD", "workflow", "S6F11", "WORK_IN", null, null, "{\"actionName\":\"X\"}") + "]").orElseThrow();
+        assertEquals(List.of("workflow에 'WORK_IN / S6F11' 이름이 이미 있습니다."), answer.problems());
+        // 제안한 뒤 화면이 같은 Flow를 먼저 만들면 적용하지 않습니다.
+        var proposal = propose("[" + change("ADD", "workflow", "MES_A", "LATE", null, null, "{\"actionName\":\"X\"}") + "]");
+        jdbc.update("INSERT INTO tc_model_message_flow (model_version_key, workflow_name, message_name, action_name) VALUES (?, 'LATE', 'MES_A', 'SCREEN')", edit);
+        assertThrows(UiConflictException.class, () -> service.apply(proposal.id(), KIM, "kim"));
+        assertEquals(flows, flows(edit).subList(0, 2));
+        assertEquals("LATE|MES_A|-|-|-|SCREEN|-", flows(edit).getLast());
+    }
+
+    @Test
+    void failureInTheLastFlowUndoesEveryKindAndTheCheckout() {
+        long source = version("26.07.09.0000", "SECS", "lee");
+        secsModel(source);
+        var before = untouched(source);
+        var proposal = propose("[" + change("ADD", "dcop-itemes", "D9", "{}") + "," + change("REMOVE", "mdf", "PING_EQP", "{}") + "," + change("REMOVE", "reportides", "R1", "{}") + ","
+                + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"actionName\":\"OK\",\"dcopItems\":\"[\\\"D9\\\"]\"}") + ","
+                + change("ADD", "workflow", "MES_A", "NEW", null, null, "{\"actionName\":\"BOOM\"}") + "]");
+        jdbc.execute("ALTER TABLE tc_model_message_flow ADD CONSTRAINT ck_test_boom CHECK (action_name <> 'BOOM')");
+        try {
+            assertThrows(RuntimeException.class, () -> service.apply(proposal.id(), KIM, "kim"));
+        } finally {
+            jdbc.execute("ALTER TABLE tc_model_message_flow DROP CONSTRAINT ck_test_boom");
+        }
+        assertEquals(proposal, service.find(proposal.id(), KIM));
+        assertEquals(List.of("26.07.09.0000"), rows("SELECT model_version FROM tc_model_version v JOIN tc_model m USING (model_key) WHERE model_name = ?", model));
+
+        // 편집본이 없으면 새 편집본의 키로 저장하고 원본 버전은 그대로 둡니다.
+        long edit = service.apply(proposal.id(), KIM, "kim").appliedVersionKey();
+        assertNotEquals(source, edit);
+        assertEquals(before, untouched(source));
+        // 체크아웃은 Flow와 DCOP 항목을 최신 키부터 복제합니다.
+        assertEquals(Set.of("WORK_IN|S6F11|E1|T|{\"and\":[]}|OK|" + INDEX, "WORK_OUT|S6F11|-|-|-|ACT|-", "NEW|MES_A|-|-|-|BOOM|-"), Set.copyOf(flows(edit)));
+        assertEquals(List.of("D9|WORK_IN"), links(edit));
+        assertEquals(Set.of("TEMP|E1|1001|LAST|x*2|1", "PRESS|-|-|-|-|2", "D9|-|-|-|-|-"), Set.copyOf(items(edit)));
+        assertFalse(mdf(edit).contains("PING_EQP"));
+        assertEquals(MDF, mdf(source));
+    }
+
+    /** 화면에 보이지 않는 칸에 잘못 저장된 값도 다른 칸을 고칠 때 그대로 둡니다. */
+    @Test
+    void hiddenEventIdOfASocketItemStays() {
+        long edit = version("EDIT", "SOCKET", "kim");
+        jdbc.update("INSERT INTO tc_model_dcop_item (model_version_key, dcop_item_name, event_id, order_rule) VALUES (?, 'OLD', 'V_1', 1)", edit);
+        service.apply(propose("[" + change("SET", "dcop-itemes", "OLD", "{\"orderRule\":\"2\"}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("OLD|V_1|-|-|-|2"), items(edit));
+    }
+
+    /** 화면에서 행을 지우고 같은 이름으로 다시 더해 저장하면 키 없는 행이 옵니다. */
+    @Test
+    void screenRowWithoutItsKeyKeepsTheItemAndItsConnection() {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        String key = "SELECT dcop_item_key::text FROM tc_model_dcop_item WHERE model_version_key = ? AND dcop_item_name = 'TEMP'";
+        var before = rows(key, edit);
+        screen.saveDetailRows(edit, "dcop-itemes", List.of(new DetailRowCommand(null, Arrays.asList("TEMP", "E1", "1001", "MIN", null, "5"))));
+        assertEquals(before, rows(key, edit));
+        assertEquals(List.of("TEMP|E1|1001|MIN|-|5"), items(edit));
+        assertEquals(List.of("TEMP|WORK_IN"), links(edit));
+    }
+
+    @Test
+    void flowChangeWaitsForTheAiPolicyLockBeforeLockingTheModel() throws Exception {
+        long edit = version("EDIT", "SECS", "kim");
+        secsModel(edit);
+        var proposal = propose("[" + change("SET", "workflow", "S6F11", "WORK_IN", null, null, "{\"actionName\":\"NEXT\"}") + "]");
+        Future<ModelProposal> applying;
+        try (Connection other = open(); var statement = other.createStatement()) {
+            statement.execute("SELECT public.tc_ai_lock_policy()");
+            applying = threads.submit(() -> service.apply(proposal.id(), KIM, "kim"));
+            awaitBlocked();
+            statement.execute("SELECT 1 FROM tc_model_version WHERE model_version_key = " + edit + " FOR UPDATE NOWAIT");
+            other.rollback();
+        }
+        assertEquals(Status.APPLIED, applying.get(20, TimeUnit.SECONDS).status());
+    }
+
+    private static final String INDEX = "{\"mdfTemplateName\":\"LOAD_MES\",\"fields\":{}}";
+    private static final String MDF = "\uFEFF<mdf>\r\n  <!-- 주석 -->\r\n  <PING_EQP>PING &amp; {X}</PING_EQP>\r\n  <message name=\"LOAD_MES\" target=\"MES\">\r\n    <template>{A}</template>\r\n  </message>\r\n</mdf>\r\n";
+
+    /** 두 Flow가 같은 메시지를 쓰고, 앞의 Flow만 Event·MDF·DCOP을 가리킵니다. */
+    private void secsModel(long version) {
+        jdbc.update("INSERT INTO tc_model_secs_message (model_version_key, secs_msg_name) VALUES (?, 'S6F11')", version);
+        jdbc.update("INSERT INTO tc_model_mes_message (model_version_key, mes_msg_name) VALUES (?, 'MES_A')", version);
+        jdbc.update("INSERT INTO tc_model_variableid (model_version_key, variable_id, variable_id_type) VALUES (?, '1001', 'SVID')", version);
+        jdbc.update("INSERT INTO tc_model_variableid (model_version_key, variable_id, variable_id_type) VALUES (?, '1001', 'DVID')", version);
+        jdbc.update("INSERT INTO tc_model_reportid (model_version_key, report_id, variable_id, enabled) VALUES (?, 'R1', '1001', true)", version);
+        jdbc.update("INSERT INTO tc_model_eventid (model_version_key, event_id, report_id, enabled) VALUES (?, 'E1', 'R1', true)", version);
+        jdbc.update("INSERT INTO tc_model_mdf (model_version_key, mdf_name, mdf_file) VALUES (?, 'REQ_MDF', ?)", version, MDF.getBytes(StandardCharsets.UTF_8));
+        long flow = jdbc.queryForObject("INSERT INTO tc_model_message_flow (model_version_key, workflow_name, message_name, event_id, transaction_id, workflow_filter, action_name, action_data_index) "
+                + "VALUES (?, 'WORK_IN', 'S6F11', 'E1', 'T', '{\"and\":[]}', 'ACT', ?) RETURNING message_flow_key", Long.class, version, INDEX);
+        jdbc.update("INSERT INTO tc_model_message_flow (model_version_key, workflow_name, message_name, action_name) VALUES (?, 'WORK_OUT', 'S6F11', 'ACT')", version);
+        long item = jdbc.queryForObject("INSERT INTO tc_model_dcop_item (model_version_key, dcop_item_name, event_id, variable_id, collection_rule, calculation_rule, order_rule) "
+                + "VALUES (?, 'TEMP', 'E1', '1001', 'LAST', 'x*2', 1) RETURNING dcop_item_key", Long.class, version);
+        jdbc.update("INSERT INTO tc_model_dcop_item (model_version_key, dcop_item_name, order_rule) VALUES (?, 'PRESS', 2)", version);
+        jdbc.update("INSERT INTO tc_model_message_flow_dcop_item (message_flow_key, dcop_item_key, model_version_key) VALUES (?, ?, ?)", flow, item, version);
+    }
+
+    /** 키까지 담은 Flow, DCOP 항목과 그 연결입니다. 먼저 만든 것이 앞에 옵니다. */
+    private List<String> untouched(long version) {
+        return rows("SELECT line FROM (SELECT 1 AS kind, message_flow_key AS key, f::text AS line, message_name = 'S6F11' AS old FROM tc_model_message_flow f WHERE model_version_key = ? "
+                + "UNION ALL SELECT 2, dcop_item_key, d::text, dcop_item_name IN ('TEMP', 'PRESS') FROM tc_model_dcop_item d WHERE model_version_key = ? "
+                + "UNION ALL SELECT 3, l.dcop_item_key, l::text, workflow_name = 'WORK_IN' AND message_name = 'S6F11' FROM tc_model_message_flow_dcop_item l JOIN tc_model_message_flow USING (message_flow_key) "
+                + "WHERE l.model_version_key = ?) AS lines ORDER BY old DESC, kind, key", version, version, version);
+    }
+
+    private List<String> flows(long version) {
+        return rows("SELECT concat_ws('|', workflow_name, message_name, coalesce(event_id, '-'), coalesce(transaction_id, '-'), coalesce(workflow_filter, '-'), action_name, "
+                + "coalesce(action_data_index, '-')) FROM tc_model_message_flow WHERE model_version_key = ? ORDER BY message_flow_key", version);
+    }
+
+    private List<String> items(long version) {
+        return rows("SELECT concat_ws('|', dcop_item_name, coalesce(event_id, '-'), coalesce(variable_id, '-'), coalesce(collection_rule, '-'), coalesce(calculation_rule, '-'), "
+                + "coalesce(order_rule::text, '-')) FROM tc_model_dcop_item WHERE model_version_key = ? ORDER BY dcop_item_key", version);
+    }
+
+    private List<String> links(long version) {
+        return rows("SELECT dcop_item_name || '|' || workflow_name FROM tc_model_message_flow_dcop_item l JOIN tc_model_dcop_item USING (dcop_item_key) "
+                + "JOIN tc_model_message_flow USING (message_flow_key) WHERE l.model_version_key = ? ORDER BY message_flow_key, dcop_item_name", version);
+    }
+
+    private String mdf(long version) {
+        return new String(jdbc.queryForObject("SELECT mdf_file FROM tc_model_mdf WHERE model_version_key = ?", byte[].class, version), StandardCharsets.UTF_8);
+    }
+
     private ModelProposal propose(String changes) { return propose("job", changes); }
 
     private ModelProposal propose(String job, String changes) {
@@ -653,7 +876,12 @@ class ModelProposalPostgresTest {
 
     private static String remove(String node, String name) { return change("REMOVE", node, name, "{}"); }
 
-    private static String change(String op, String node, String name, String cells) {
-        return "{\"op\":\"" + op + "\",\"node\":\"" + node + "\",\"name\":\"" + name + "\",\"workflowName\":null,\"type\":null,\"like\":null,\"cells\":" + cells + "}";
+    private static String change(String op, String node, String name, String cells) { return change(op, node, name, null, null, null, cells); }
+
+    private static String change(String op, String node, String name, String workflow, String type, String like, String cells) {
+        return "{\"op\":\"" + op + "\",\"node\":\"" + node + "\",\"name\":\"" + name + "\",\"workflowName\":" + quoted(workflow) + ",\"type\":" + quoted(type)
+                + ",\"like\":" + like + ",\"cells\":" + cells + "}";
     }
+
+    private static String quoted(String value) { return value == null ? null : "\"" + value + "\""; }
 }

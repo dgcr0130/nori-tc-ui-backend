@@ -9,6 +9,7 @@ import com.nori.tc.ui.core.port.db.ModelBranchCommandPort;
 import com.nori.tc.ui.core.port.db.ModelCrudPort;
 import com.nori.tc.ui.core.port.db.ModelDetailCommandPort;
 import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
+import com.nori.tc.ui.core.port.db.ModelFlowCommandPort;
 import com.nori.tc.ui.core.port.db.ModelProposalPort;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.domain.auth.UiUserAccount;
@@ -51,11 +52,12 @@ class ModelProposalServiceTest {
     private final ModelCrudPort models = mock(ModelCrudPort.class);
     private final ModelDetailQueryPort details = mock(ModelDetailQueryPort.class);
     private final ModelDetailCommandPort detailCommands = mock(ModelDetailCommandPort.class);
+    private final ModelFlowCommandPort flowCommands = mock(ModelFlowCommandPort.class);
     private final ModelBranchCommandPort branches = mock(ModelBranchCommandPort.class);
     private final EqpQueryPort equipment = mock(EqpQueryPort.class);
     private final UserPort users = mock(UserPort.class);
     private final ModelProposalService service =
-            new ModelProposalService(proposals, models, details, detailCommands, branches, equipment, users);
+            new ModelProposalService(proposals, models, details, detailCommands, flowCommands, branches, equipment, users);
 
     @BeforeEach
     void model() {
@@ -84,7 +86,7 @@ class ModelProposalServiceTest {
                 proposal.modelName(), proposal.baseVersionKey(), proposal.baseVersion(), proposal.baseIsEdit(), proposal.kind()));
         assertEquals(List.of("지우려는 socket-message 'WO_TEST' 메시지를 쓰는 Flow가 있습니다. 업무 WORK_IN, WORK_OUT의 Flow를 함께 확인해 주세요."),
                 proposal.warnings());
-        verifyNoInteractions(detailCommands, branches);
+        verifyNoInteractions(detailCommands, flowCommands, branches);
     }
 
     @ParameterizedTest
@@ -97,7 +99,7 @@ class ModelProposalServiceTest {
             SET    | model-parameter | EMPTY     | {"value":" "}          | model-parameter 'EMPTY' 값은 바뀌는 것이 없습니다.
             SET    | model-parameter | PORTCOUNT | {}                     | model-parameter 'PORTCOUNT' 값은 바뀌는 것이 없습니다.
             ADD    | secs-message    | S1F1      | {}                     | 이 모델의 통신 방식(SOCKET)에는 secs-message 종류가 없습니다.
-            ADD    | workflow        | A         | {}                     | workflow 변경은 아직 지원하지 않습니다.
+            ADD    | workflow        | A         | {}                     | 1번째 변경에 workflow 업무 이름(workflowName)이 없습니다.
             ADD    | plc-group       | A         | {}                     | plc-group 변경은 아직 지원하지 않습니다.
             ADD    | table           | A         | {}                     | 1번째 변경의 종류를 알 수 없습니다.
             MOVE   | model-parameter | A         | {}                     | 1번째 변경의 동작은 추가(ADD), 수정(SET), 삭제(REMOVE) 가운데 하나여야 합니다.
@@ -120,10 +122,13 @@ class ModelProposalServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"workflowName", "type", "like"})
-    void cellsOfLaterUnitsMustBeEmpty(String field) {
+    void fieldsThatThisKindDoesNotUseMustBeEmpty(String field) {
         String change = change("SET", "model-parameter", "PORTCOUNT", "{\"value\":\"5\"}");
-        assertEquals(List.of("model-parameter 'PORTCOUNT' 변경에는 업무 이름, 종류, 본뜰 행을 쓸 수 없습니다."),
-                rejected("[" + change.replace("\"" + field + "\":null", "\"" + field + "\":\"X\"") + "]"));
+        assertEquals(List.of(switch (field) {
+            case "workflowName" -> "1번째 변경에 업무 이름을 쓸 수 없습니다. 업무 이름은 workflow에만 씁니다.";
+            case "type" -> "1번째 변경에 종류(type)를 쓸 수 없습니다. 종류는 variableides에만 씁니다.";
+            default -> "model-parameter 'PORTCOUNT'에는 본뜰 행을 적을 수 없습니다. 본뜨기는 추가할 때만 됩니다.";
+        }), rejected("[" + change.replace("\"" + field + "\":null", "\"" + field + "\":\"X\"") + "]"));
         assertEquals(List.of("1번째 변경의 칸이 올바르지 않습니다."), rejected("[" + change.replace("\"" + field + "\":null,", "") + "]"));
         assertEquals(List.of("1번째 변경의 칸이 올바르지 않습니다."), rejected("[" + change.replace("\"op\"", "\"extra\":1,\"op\"") + "]"));
     }
