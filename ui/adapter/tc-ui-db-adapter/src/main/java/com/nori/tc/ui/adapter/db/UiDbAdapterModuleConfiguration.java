@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Import;
         TcAiFleetReadAdapter.class,
         DeployJdbcStorePort.class,
         JdbcAuditLogPort.class,
+        JdbcModelProposalPort.class,
         JdbcPasswordHistoryPort.class,
         DeployPlanningStateJdbcPort.class,
         DeployScenarioCatalogMetaJdbcPort.class,

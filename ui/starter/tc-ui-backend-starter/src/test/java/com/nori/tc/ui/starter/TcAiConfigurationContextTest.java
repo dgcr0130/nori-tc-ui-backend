@@ -22,7 +22,7 @@ class TcAiConfigurationContextTest {
     private static final List<String> AI_TYPES = List.of("TcAiDbReadAdapter", "TcAiReadService",
             "TcAiIdentityResolver", "TcAiToolConfiguration", "TcAiMessageToolConfiguration",
             "TcAiLogToolConfiguration", "TcAiTraceToolConfiguration", "TcAiCodeToolConfiguration", "TcAiFleetToolConfiguration",
-            "TcAiDeployToolConfiguration", "TcAiRecoveryToolConfiguration", "TcAiRedisReadAdapter", "TcAiAccessDecisionProvider", "TcAiApprovalStore");
+            "TcAiDeployToolConfiguration", "TcAiRecoveryToolConfiguration", "TcAiModelChangeToolConfiguration", "TcAiRedisReadAdapter", "TcAiAccessDecisionProvider", "TcAiApprovalStore");
 
     @Test
     void moduleImportsAssembleEveryTool() throws ClassNotFoundException {
@@ -38,6 +38,7 @@ class TcAiConfigurationContextTest {
         runner.withPropertyValues("nori.ai.integration.enabled=true").withInitializer(context -> {
             context.getBeanFactory().registerSingleton("testEqpManagement", Mockito.mock(EqpManagementService.class));
             context.getBeanFactory().registerSingleton("testModelFlows", Mockito.mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
+            context.getBeanFactory().registerSingleton("testModelProposals", Mockito.mock(com.nori.tc.ui.core.modelchange.ModelProposalService.class));
             // 실제 읽기 adapter와 resolver의 저장소 경계만 대역으로 공급합니다.
             Arrays.stream(imports).filter(type -> type.getSimpleName().equals("TcAiDbReadAdapter")
                             || type.getSimpleName().equals("TcAiIdentityResolver")

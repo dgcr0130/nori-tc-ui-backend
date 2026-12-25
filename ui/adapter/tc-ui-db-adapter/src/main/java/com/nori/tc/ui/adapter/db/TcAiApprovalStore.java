@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "nori.ai.integration.enabled", havingValue = "true")
 public final class TcAiApprovalStore implements TcAiApprovalPort {
+    private static final String EQUIPMENT_PERMISSION = "EQP_READ";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final UserPort users;
@@ -60,6 +61,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (boundary.purpose().equals("QUERY_SEND")) {
                 var first = boundary.scopes().getFirst();
                 if (modelBound(first.toolId())) version = evaluation.equipment(first.resourceId()).version();
+                else if (modelNamed(first.toolId())) version = evaluation.equipmentModel(first.resourceId());
                 // 소비할 업무 도구의 자원 범위만 질의 승인의 첫 범위가 될 수 있습니다.
                 boolean consumable = first.rowId() == null && TcAiPublicTool.find(first.toolId()) != null
                         && (!modelBound(first.toolId()) || version != null);
@@ -153,7 +155,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (!policy.active() || !ceiling.containsAll(tool.permissions()) || !policy.codes().containsAll(tool.permissions())) {
                 return denied;
             }
-            if (!evaluation.resourceAllowed(tool, resource)) return denied;
+            if (!evaluation.resourceAllowed(tool, resource, ceiling)) return denied;
             Long version = tool.resourceKind() == ResourceKind.MODEL_BOUND ? evaluation.equipment(resource).version() : null;
             var visible = new HashSet<>(tool.fields());
             visible.removeAll(policy.blocked(tool.id()));
@@ -167,12 +169,18 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         return tool != null && tool.resourceKind() == ResourceKind.MODEL_BOUND;
     }
 
+    private static boolean modelNamed(String toolId) {
+        var tool = TcAiPublicTool.find(toolId);
+        return tool != null && tool.resourceKind() == ResourceKind.MODEL_NAME;
+    }
+
     /** 한 판정(한 트랜잭션·공유 정책 잠금) 안에서만 쓰는 적재 결과입니다. 판정 간 공유하지 않습니다. */
     private final class Evaluation {
         private final String subject;
         private final Policy policy;
         private final Map<String, Equipment> equipment = new HashMap<>();
         private final Map<String, Boolean> lines = new HashMap<>();
+        private final Map<String, Boolean> models = new HashMap<>();
         private final Map<List<Long>, Boolean> flows = new HashMap<>();
 
         private Evaluation(String subject) {
@@ -196,7 +204,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (tool == null) return false;
             if (scope.fieldId() != null && (!tool.fields().contains(scope.fieldId())
                     || policy.blocked(tool.id()).contains(scope.fieldId()))) return false;
-            if (!resourceAllowed(tool, scope.resourceId())) return false;
+            if (!resourceAllowed(tool, scope.resourceId(), policy.codes())) return false;
             return switch (tool) {
                 case SELF -> scope.rowId() == null || scope.rowId().equals(scope.resourceId());
                 case FLOWS -> flowAllowed(scope);
@@ -205,8 +213,8 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             };
         }
 
-        /** 범위 판정과 공개 조회가 함께 쓰는 자원 종류별 판정입니다. */
-        private boolean resourceAllowed(TcAiPublicTool tool, String resource) {
+        /** 범위 판정과 공개 조회가 함께 쓰는 자원 종류별 판정입니다. {@code ceiling}은 요청에 위임된 권한입니다. */
+        private boolean resourceAllowed(TcAiPublicTool tool, String resource, Set<String> ceiling) {
             ResourceKind kind = tool.resourceKind();
             return kind.wellFormed(resource) && switch (kind) {
                 case ACTOR -> resource.equals("actor:" + subject);
@@ -215,7 +223,23 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 case LINE_SCOPE -> resource.equals(TcAiPublicTool.ALL) || lineExists(resource);
                 case EQUIPMENT_SCOPE -> resource.equals(TcAiPublicTool.ALL) || equipment(resource).exists();
                 case SERVICE, TRACE, SYMBOL, FILE -> true;
+                // 설비로 찾은 모델은 그 설비를 볼 수 있어야 합니다.
+                case MODEL_NAME -> modelExists(resource) || equipmentModel(resource) != null
+                        && ceiling.contains(EQUIPMENT_PERMISSION) && policy.codes().contains(EQUIPMENT_PERMISSION);
             };
+        }
+
+        /** 버전이 하나도 없는 모델은 바꿀 기준이 없으므로 없는 것으로 봅니다. */
+        private boolean modelExists(String modelName) {
+            return models.computeIfAbsent(modelName, name -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM public.tc_model m JOIN public.tc_model_version v ON v.model_key = m.model_key
+                                   WHERE m.model_name = ?)
+                    """, Boolean.class, name)));
+        }
+
+        /** 모델 이름이 아니라 설비 ID일 때 그 설비에 연결된 모델 버전입니다. */
+        private Long equipmentModel(String resource) {
+            return modelExists(resource) ? null : equipment(resource).version();
         }
 
         /** 비활성 라인에도 설비가 연결되어 있을 수 있으므로 활성 여부는 판정하지 않습니다. */

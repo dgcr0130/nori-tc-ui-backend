@@ -281,6 +281,7 @@ class TcAiSourceToolTest {
             case TRACE -> TRACE;
             case SYMBOL -> "Session";
             case FILE -> "Session.java";
+            case MODEL_NAME -> "DEMO_MODEL";
             case ACTOR -> throw new IllegalArgumentException("인자가 없는 도구입니다.");
         });
         if (tool.input().contains("text:string")) arguments.put("text", "REDIS");

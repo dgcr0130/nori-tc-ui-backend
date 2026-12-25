@@ -13,6 +13,7 @@ import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,8 +33,10 @@ import static org.mockito.Mockito.*;
 /** 자원 종류별 판정을 DB 없이 확인합니다. 실제 SQL은 {@link TcAiAccessApprovalPostgresTest}가 확인합니다. */
 class TcAiApprovalStoreResourceTest {
     private static final Set<String> PERMISSIONS = Set.of("EQP_READ", "MODEL_READ", "COMM_LOG_READ", "DLQ_READ",
-            "DEPLOY_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "LIVE_MAP_DEMO_RUN_READ");
+            "DEPLOY_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "LIVE_MAP_DEMO_RUN_READ", "MODEL_WRITE");
     private static final Set<String> LINES = Set.of("A_LINE");
+    private static final Set<String> MODELS = Set.of("DEMO_MODEL");
+    private final Set<String> current = new HashSet<>(PERMISSIONS);
     private final Map<String, Long> equipment = new HashMap<>(Map.of("ETC_001", 77L));
     private final List<List<String>> blocks = new ArrayList<>();
     private final List<String> lookups = new ArrayList<>();
@@ -53,6 +56,8 @@ class TcAiApprovalStoreResourceTest {
             "CODE_READ, nori-tc-gateway:a/Session.java#L10-L20, true", "CODE_READ, Session.java, true", "CODE_READ, a/../b.java, false",
             "LOG_SEARCH_ERRORS, ALL, true", "LOG_SEARCH_SERVICE, mes-backend, false", "LOG_SEARCH_EQUIPMENT, ETC_001, true",
             "LOG_SEARCH_EQUIPMENT, ETC_999, false",
+            "MODEL_CHANGE_CONTEXT, DEMO_MODEL, true", "MODEL_PROPOSE_CHANGE, DEMO_MODEL, true", "MODEL_CHANGE_CONTEXT, ETC_001, true",
+            "MODEL_PROPOSE_CHANGE, ETC_001, true", "MODEL_CHANGE_CONTEXT, ETC_999, false", "MODEL_CHANGE_CONTEXT, demo_model, false",
             "MODEL, ETC_001, true", "MODEL, ETC_999, false", "SELF, actor:7, true", "SELF, actor:8, false"})
     void sendApprovalAndPublicReadAgreeForEveryResourceKind(TcAiPublicTool tool, String resource, boolean allowed) {
         var scope = scope(tool, resource, null);
@@ -89,6 +94,40 @@ class TcAiApprovalStoreResourceTest {
     }
 
     @Test
+    void modelFoundThroughEquipmentNeedsTheEquipmentPermissionAndPinsItsVersion() {
+        store.approveSend(boundary("QUERY_SEND", scope(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "ETC_001", null)));
+        store.approveSend(boundary("QUERY_SEND", scope(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "DEMO_MODEL", null)));
+        var expected = new ArrayList<Object>(List.of(77L));
+        expected.add(null);
+        assertEquals(expected, approvedVersions);
+
+        var denied = new PublicAccess(Set.of("denied"), Set.of(), null);
+        var withoutEquipment = Set.of("MODEL_READ", "MODEL_WRITE");
+        assertSame(denied, store.readPublic("7", withoutEquipment, TcAiPublicTool.MODEL_CHANGE_CONTEXT, "ETC_001", end(), grant -> grant, denied));
+        assertNotSame(denied, store.readPublic("7", withoutEquipment, TcAiPublicTool.MODEL_CHANGE_CONTEXT, "DEMO_MODEL", end(), grant -> grant, denied));
+
+        current.remove("EQP_READ");
+        assertNull(read(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "ETC_001"));
+        assertNotNull(read(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "DEMO_MODEL"));
+        assertEquals(List.of(Verdict.DENY, Verdict.ALLOW), store.checkCurrent(boundary("RESULT_READ",
+                scope(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "ETC_001", null), scope(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "DEMO_MODEL", null))).verdicts());
+
+        current.add("EQP_READ");
+        equipment.put("ETC_001", null);
+        assertNull(read(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "ETC_001"));
+    }
+
+    @Test
+    void bothModelPermissionsAreNeeded() {
+        current.remove("MODEL_WRITE");
+        assertNull(read(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "DEMO_MODEL"));
+        assertNull(read(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "DEMO_MODEL"));
+        assertEquals(List.of(Verdict.DENY), store.checkCurrent(boundary("RESULT_READ",
+                scope(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "DEMO_MODEL", null))).verdicts());
+        assertNotNull(read(TcAiPublicTool.MODEL, "ETC_001"));
+    }
+
+    @Test
     void fieldBlockAppliesToNewResourceKinds() {
         blocks.add(List.of(TcAiPublicTool.LOG_ERRORS.id(), "message"));
         assertEquals(List.of(Verdict.DENY, Verdict.ALLOW, Verdict.DENY), store.checkCurrent(boundary("RESULT_READ",
@@ -109,7 +148,7 @@ class TcAiApprovalStoreResourceTest {
         var users = mock(UserPort.class);
         when(users.findByUserPk(7L)).thenReturn(Optional.of(new UiUserAccount(7, "fixture", "시험", "unused", UiUserStatus.ACTIVE, null)));
         var permissions = mock(PermissionPort.class);
-        when(permissions.findPermissionCodesByUserPk(7L)).thenReturn(PERMISSIONS);
+        when(permissions.findPermissionCodesByUserPk(7L)).thenAnswer(call -> Set.copyOf(current));
         return new TcAiApprovalStore(mock(JdbcTemplate.class, this::answer), mock(PlatformTransactionManager.class),
                 users, permissions, JsonMapper.builder().build());
     }
@@ -130,8 +169,9 @@ class TcAiApprovalStoreResourceTest {
             row.add(equipment.get(id));
             return row;
         }
+        if (sql.contains("FROM public.tc_model m JOIN public.tc_model_version v")) return MODELS.contains(call.<String>getArgument(2));
         if (sql.contains("tc_user_group_member")) {
-            for (String code : PERMISSIONS) feed(call.getArgument(1), code, null);
+            for (String code : current) feed(call.getArgument(1), code, null);
             return null;
         }
         if (sql.contains("tc_ai_field_block")) {

@@ -450,6 +450,7 @@ class TcAiToolConfigurationTest {
                 .withBean(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class, () -> mock(com.nori.tc.ui.core.port.db.TcAiApprovalPort.class))
                 .withBean(com.nori.tc.ui.core.port.db.EqpQueryPort.class, () -> mock(com.nori.tc.ui.core.port.db.EqpQueryPort.class))
                 .withBean(com.nori.tc.ui.core.service.ModelFlowQueryService.class, () -> mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class))
+                .withBean(com.nori.tc.ui.core.modelchange.ModelProposalService.class, () -> mock(com.nori.tc.ui.core.modelchange.ModelProposalService.class))
                 .withBean(UiAuthProperties.class, () -> new UiAuthProperties(8, 300, 30, 100, null, null, null, null, null, null, null, List.of()))
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(AiRequestIdentityResolver.class);

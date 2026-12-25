@@ -114,7 +114,17 @@ public enum TcAiPublicTool {
     CODE_READ("tc.code.read", ResourceKind.FILE, "file:string",
             "commit:string,endLine:integer,path:string,repository:string,snippet:string,startLine:integer,"
                     + "totalLines:integer",
-            Set.of("snippet"), null, "AI_CODE_READ");
+            Set.of("snippet"), null, "AI_CODE_READ"),
+    MODEL_CHANGE_CONTEXT("tc.model.changeContext", ResourceKind.MODEL_NAME, "model:string,focus:string",
+            "count.node:string,count.rows:integer,flow.actionDataIndex:string,flow.actionName:string,flow.eventId:string,"
+                    + "flow.messageName:string,flow.transactionId:string,flow.workflowFilter:string,flow.workflowName:string,"
+                    + "model.commInterface:string,model.editOwner:string,model.editState:string,model.equipmentCount:integer,"
+                    + "model.matchedBy:string,model.name:string,model.parent:string,model.status:string,model.version:string,"
+                    + "row.description:string,row.enabled:boolean,row.name:string,row.node:string,row.type:string,row.value:string",
+            Set.of("flow.actionDataIndex", "flow.workflowFilter", "row.description", "row.value"), null, "MODEL_READ", "MODEL_WRITE"),
+    MODEL_PROPOSE_CHANGE("tc.model.proposeChange", ResourceKind.MODEL_NAME, "model:string,changes:string",
+            "changeCount:integer,expiresAt:instant,problems:strings,proposalId:string,status:string,warnings:strings",
+            Set.of(), null, "MODEL_READ", "MODEL_WRITE");
 
     /** 전체 범위를 뜻하는 자원 값입니다. 대소문자까지 같아야 합니다. */
     public static final String ALL = "ALL";
@@ -128,9 +138,10 @@ public enum TcAiPublicTool {
      * 형식과 허용 목록은 여기서만 정하고, 저장소에 있는 값인지는 판정 저장소가 확인합니다.
      */
     public enum ResourceKind {
-        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE;
+        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE, MODEL_NAME;
 
         private static final int MAX_NAME_LENGTH = 64;
+        private static final int MAX_MODEL_NAME_LENGTH = 256;
         private static final Pattern TRACE_ID = Pattern.compile("[0-9a-f]{16,32}");
         private static final Pattern SYMBOL_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.$-]{2,127}");
 
@@ -141,6 +152,9 @@ public enum TcAiPublicTool {
                 case TRACE -> TRACE_ID.matcher(resource).matches();
                 case SYMBOL -> SYMBOL_NAME.matcher(resource).matches();
                 case FILE -> FileTarget.parse(resource) != null;
+                case MODEL_NAME -> !resource.isBlank() && resource.strip().equals(resource)
+                        && resource.codePointCount(0, resource.length()) <= MAX_MODEL_NAME_LENGTH
+                        && resource.codePoints().noneMatch(Character::isISOControl);
                 case ACTOR -> !resource.isBlank();
                 case EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE -> !resource.isBlank()
                         && resource.codePointCount(0, resource.length()) <= MAX_NAME_LENGTH;

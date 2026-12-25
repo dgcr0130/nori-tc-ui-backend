@@ -10,6 +10,7 @@ import com.nori.tc.ui.adapters.web.ai.TcAiCodeToolConfiguration;
 import com.nori.tc.ui.adapters.web.ai.TcAiFleetToolConfiguration;
 import com.nori.tc.ui.adapters.web.ai.TcAiDeployToolConfiguration;
 import com.nori.tc.ui.adapters.web.ai.TcAiRecoveryToolConfiguration;
+import com.nori.tc.ui.adapters.web.ai.TcAiModelChangeToolConfiguration;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminAssembler;
 import com.nori.tc.ui.adapters.web.application.admin.GroupAdminFacade;
 import com.nori.tc.ui.adapters.web.application.admin.PermissionAdminAssembler;
@@ -34,6 +35,7 @@ import com.nori.tc.ui.adapters.web.controller.LiveMapLayoutController;
 import com.nori.tc.ui.adapters.web.controller.ModelBranchController;
 import com.nori.tc.ui.adapters.web.controller.ModelDetailController;
 import com.nori.tc.ui.adapters.web.controller.ModelFlowController;
+import com.nori.tc.ui.adapters.web.controller.ModelProposalController;
 import com.nori.tc.ui.adapters.web.controller.ModelMutationController;
 import com.nori.tc.ui.adapters.web.controller.ModelQueryController;
 import com.nori.tc.ui.adapters.web.controller.PermissionController;
@@ -65,6 +67,7 @@ import org.springframework.context.annotation.Import;
         TcAiFleetToolConfiguration.class,
         TcAiDeployToolConfiguration.class,
         TcAiRecoveryToolConfiguration.class,
+        TcAiModelChangeToolConfiguration.class,
         UiSimulatorConfiguration.class,
         UiSecurityPolicyConfiguration.class,
         OpenApiInfoConfig.class,
@@ -92,6 +95,7 @@ import org.springframework.context.annotation.Import;
         ModelBranchController.class,
         ModelDetailController.class,
         ModelFlowController.class,
+        ModelProposalController.class,
         ModelMutationController.class,
         ModelQueryController.class,
         PermissionController.class,

@@ -3,6 +3,7 @@ package com.nori.tc.ui.starter;
 import com.nori.tc.ui.core.ai.TcAiReadService;
 import com.nori.tc.ui.core.auth.UiAuthMetrics;
 import com.nori.tc.ui.core.auth.UiTokenRecheckWindowCache;
+import com.nori.tc.ui.core.modelchange.ModelProposalService;
 import com.nori.tc.ui.core.service.DeployRegisterQueryService;
 import com.nori.tc.ui.core.service.UiCoreServiceModuleConfiguration;
 import com.nori.tc.ui.core.usecase.LoginUseCase;
@@ -26,6 +27,7 @@ import org.springframework.context.annotation.Import;
         UiCoreServiceModuleConfiguration.class,
         LoginUseCase.class,
         LogoutUseCase.class,
+        ModelProposalService.class,
         ValidateTokenUseCase.class
 })
 public class UiCoreModuleConfiguration {

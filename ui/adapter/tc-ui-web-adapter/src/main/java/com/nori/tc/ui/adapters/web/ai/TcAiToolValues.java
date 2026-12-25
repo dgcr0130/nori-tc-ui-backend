@@ -66,7 +66,7 @@ final class TcAiToolValues {
     private static final String EDIT_PARAM_VERSION = "EDIT";
     private static final Set<String> SECRET_REGISTRATION_PARAMETER_NAMES = Set.of("password", "api_token", "private_key");
     /** 비밀 이름 파라미터에 값이 있음을 알리되 실제 값은 내보내지 않는 표시입니다. */
-    private static final String SECRET_VALUE = "[비공개]";
+    static final String SECRET_VALUE = "[비공개]";
     /** 키가 원천 자료에서 정해지는 맵이라 이름표 대신 원래 키를 씁니다. */
     private static final String RAW_KEY_MAP = "tags";
     private static final Map<String, String> LABELS = Map.ofEntries(
@@ -256,11 +256,15 @@ final class TcAiToolValues {
     }
 
     private static void parameterValue(final Map<String, Object> values, final String name, final String value) {
-        // 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다.
-        if (name != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(name.toLowerCase(Locale.ROOT))) {
+        if (secretParameter(name)) {
             // 값이 비어 있으면 키를 넣지 않아 비공개 값과 구분합니다.
             if (value != null && !value.isEmpty()) values.put("paramValue", SECRET_VALUE);
         } else values.put("paramValue", value);
+    }
+
+    /** 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다. */
+    static boolean secretParameter(final String name) {
+        return name != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(name.toLowerCase(Locale.ROOT));
     }
 
     private static Map<String, Object> port(final UiEqpPortStatus value) {

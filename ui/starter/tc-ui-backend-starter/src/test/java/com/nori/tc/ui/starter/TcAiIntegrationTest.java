@@ -75,12 +75,13 @@ class TcAiIntegrationTest {
     private static final String JOB = "12d55b20-b2e1-42d0-8e6f-fd151206f433";
     private static final Set<String> ALL = Set.of("EQP_READ", "MODEL_READ", "DLQ_READ", "COMM_LOG_READ",
             "AI_DOC_READ", "AI_ADMIN_DOC_READ", "AI_REVIEW", "LIVE_MAP_DEMO_RUN_READ", "DEPLOY_READ", "AI_LOG_READ",
-            "AI_TRACE_READ", "AI_CODE_READ");
+            "AI_TRACE_READ", "AI_CODE_READ", "MODEL_WRITE");
     private static final List<Path> TEMP_DIRECTORIES = new CopyOnWriteArrayList<>();
     @TempDir Path directory;
     private final TcAiReadPort db = mock(TcAiReadPort.class);
     private final TcAiReadPort.RedisReads redis = mock(TcAiReadPort.RedisReads.class);
     private final EqpManagementService management = mock(EqpManagementService.class);
+    private final com.nori.tc.ui.core.modelchange.ModelProposalService proposals = mock(com.nori.tc.ui.core.modelchange.ModelProposalService.class);
     private final SessionPort sessions = mock(SessionPort.class);
     private final UserPort users = mock(UserPort.class);
     private final PermissionPort permissions = mock(PermissionPort.class);
@@ -138,6 +139,7 @@ class TcAiIntegrationTest {
             factory.registerSingleton("testEqpManagement", management);
             factory.registerSingleton("testEqpQueries", mock(EqpQueryPort.class));
             factory.registerSingleton("testModelFlows", mock(com.nori.tc.ui.core.service.ModelFlowQueryService.class));
+            factory.registerSingleton("testModelProposals", proposals);
             factory.registerSingleton("testAiApprovals", visibleApprovals());
             factory.registerSingleton("testSessions", sessions);
             factory.registerSingleton("testUsers", users);
@@ -150,7 +152,7 @@ class TcAiIntegrationTest {
                 .filter(type -> Set.of("TcAiReadService", "TcAiIdentityResolver").contains(type.getSimpleName())
                         || type.getSimpleName().startsWith("TcAi") && type.getSimpleName().endsWith("ToolConfiguration"))
                 .toArray(Class<?>[]::new);
-        assertEquals(10, ownerImports.length);
+        assertEquals(11, ownerImports.length);
         assertThat(UiRedisAdapterModuleConfiguration.class.getAnnotation(Import.class).value())
                 .extracting(Class::getSimpleName).contains("TcAiRedisReadAdapter");
         assertThat(UiDbAdapterModuleConfiguration.class.getAnnotation(Import.class).value())
@@ -194,7 +196,7 @@ class TcAiIntegrationTest {
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
         assertTrue(registered.stream().allMatch(tool -> catalog.contract(tool) != null));
-        assertEquals(25, registered.size());
+        assertEquals(27, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
         assertEquals(5, results.size());
@@ -215,16 +217,16 @@ class TcAiIntegrationTest {
 
     @Test
     void signedOwnQueryReadsFullCurrentPermissionsBeyondAiSubsetAndRejectsUserArguments() throws Exception {
-        var full = new java.util.HashSet<>(ALL); full.add("MODEL_WRITE"); currentPermissions.set(Set.copyOf(full));
+        var full = new java.util.HashSet<>(ALL); full.add("EQP_WRITE"); currentPermissions.set(Set.copyOf(full));
         assertEquals(202,question().statusCode()); assertNull(gatewayFailure.get());
-        var claims=assertions.getLast();assertFalse(permissionSet(claims).contains("MODEL_WRITE"));
+        var claims=assertions.getLast();assertFalse(permissionSet(claims).contains("EQP_WRITE"));
         var response=internal(claims,"tc.auth.myPermissions",Map.of());
         assertEquals(200,response.statusCode());var result=JSON.readTree(response.body());
         assertEquals("PARTIAL",result.path("status").asString());
         // 공개 투영은 계약 필드(observedAt·permissionCodes)만 남기고 subject 같은 원문 값을 내보내지 않습니다.
         assertTrue(result.at("/data/items/0/values/subject").isMissingNode());
         assertEquals("승인된 업무 자료",result.at("/data/items/0/text").asString());
-        assertTrue(JSON.writeValueAsString(result.at("/data/items/0/values/permissionCodes")).contains("MODEL_WRITE"));
+        assertTrue(JSON.writeValueAsString(result.at("/data/items/0/values/permissionCodes")).contains("EQP_WRITE"));
         currentPermissions.set(Set.of());
         var revoked=JSON.readTree(internal(claims,"tc.auth.myPermissions",Map.of()).body());
         assertEquals(0,revoked.at("/data/items/0/values/permissionCodes").size());
@@ -251,6 +253,43 @@ class TcAiIntegrationTest {
         assertEquals(401, send("GET", "/api/ai/session", null, null).statusCode());
         assertEquals(403, send("POST", "/api/ai/v1/query", sessionCookie(), "{}").statusCode());
         assertTrue(assertions.isEmpty());
+    }
+
+    @Test
+    void modelProposalNeedsLoginCsrfAndTheModelPermissionOfTheMethod() throws Exception {
+        String url = "/api/model/ai-proposals/3f0c1f4e-6d0b-4c57-9f0e-0f5c0b7f9a11";
+        var proposal = new com.nori.tc.ui.core.modelchange.ModelProposal(UUID.fromString(url.substring(url.lastIndexOf('/') + 1)), "job",
+                "a".repeat(64), "EDIT_MODEL", 7, "fixture-user", "DEMO_MODEL", com.nori.tc.ui.domain.common.model.UiProtocolType.SOCKET, 11,
+                "EDIT", true, "b".repeat(64), List.of(), List.of(), List.of(), com.nori.tc.ui.core.modelchange.ModelProposal.Status.PENDING,
+                FROM, FROM.plusSeconds(60), null, null, null);
+        when(proposals.find(proposal.id(), 7)).thenReturn(proposal);
+        when(proposals.apply(proposal.id(), 7, "fixture-user")).thenReturn(proposal);
+        assertEquals(401, send("GET", url, null, null).statusCode());
+        assertEquals(403, send("GET", url, sessionCookie(), null).statusCode());
+
+        when(cachedAuth.execute(sessionToken)).thenReturn(new UserPrincipal(7, "fixture-user", Set.of("MODEL_READ")));
+        var read = send("GET", url, sessionCookie(), null);
+        assertEquals(200, read.statusCode());
+        assertEquals("no-store", read.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals(403, applyWithCsrf(url));
+        verify(proposals, never()).apply(any(), anyLong(), any());
+
+        when(cachedAuth.execute(sessionToken)).thenReturn(new UserPrincipal(7, "fixture-user", Set.of("MODEL_READ", "MODEL_WRITE")));
+        assertEquals(403, send("POST", url + "/apply", sessionCookie(), "").statusCode());
+        verify(proposals, never()).apply(any(), anyLong(), any());
+        assertEquals(200, applyWithCsrf(url));
+        verify(proposals).apply(proposal.id(), 7, "fixture-user");
+
+        // 제안한 뒤 저장 권한을 잃은 사용자입니다.
+        when(cachedAuth.execute(sessionToken)).thenReturn(new UserPrincipal(7, "fixture-user", Set.of("MODEL_READ")));
+        assertEquals(403, applyWithCsrf(url));
+        verify(proposals).apply(any(), anyLong(), any());
+    }
+
+    private int applyWithCsrf(String url) throws Exception {
+        return mvc.perform(MockMvcRequestBuilders.post(url + "/apply").cookie(new Cookie("TC_UI_AUTH", sessionToken))
+                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf().asHeader()))
+                .andReturn().getResponse().getStatus();
     }
 
     @Test
@@ -491,7 +530,7 @@ class TcAiIntegrationTest {
 
     @Configuration(proxyBeanMethods = false)
     @EnableWebMvc
-    @Import(Probe.class)
+    @Import({Probe.class, com.nori.tc.ui.adapters.web.controller.ModelProposalController.class})
     static class WebHost {
         @Bean TomcatServletWebServerFactory webServer() throws IOException {
             var factory = new TomcatServletWebServerFactory(0);
@@ -512,7 +551,12 @@ class TcAiIntegrationTest {
         @Bean UiApiPermissionCache permissionCache() {
             var now = OffsetDateTime.now();
             return new UiApiPermissionCache(() -> List.of(new UiPermission(1, "EQP_READ", "시험 업무", UiPermissionResourceType.API,
-                    UiPermissionMatchType.EXACT, "/api/probe", null, null, true, now, now, null, null)), UiPermissionCatalogGuard.disabled());
+                    UiPermissionMatchType.EXACT, "/api/probe", null, null, true, now, now, null, null),
+                    // 운영 초기 자료의 모델 권한 두 개와 같습니다.
+                    new UiPermission(2, "MODEL_READ", "모델 조회", UiPermissionResourceType.API,
+                            UiPermissionMatchType.PREFIX, "/api/model", "GET", null, true, now, now, null, null),
+                    new UiPermission(3, "MODEL_WRITE", "모델 저장", UiPermissionResourceType.API,
+                            UiPermissionMatchType.PREFIX, "/api/model", null, null, true, now, now, null, null)), UiPermissionCatalogGuard.disabled());
         }
     }
 
