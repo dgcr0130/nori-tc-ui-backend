@@ -1,6 +1,7 @@
 package com.nori.tc.ui.core.port.db;
 
 import com.nori.tc.ui.core.port.db.TcAiPublicTool.FieldType;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool.FileTarget;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -28,8 +29,8 @@ class TcAiPublicToolTest {
     }
 
     @Test
-    void thereAreTwentyOneDistinctTools() {
-        assertEquals(21, Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).distinct().count());
+    void thereAreTwentyFiveDistinctTools() {
+        assertEquals(25, Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).distinct().count());
     }
 
     @Test
@@ -82,6 +83,32 @@ class TcAiPublicToolTest {
         for (String symbol : List.of("ab", "1abc", "a b c", "a/b/c", "이름찾기", "abc\n", "a".repeat(129))) {
             assertNull(TcAiPublicTool.CODE_SEARCH.resource("7", Map.of("symbol", symbol)));
         }
+    }
+
+    @Test
+    void fileFormatIsCheckedAndSplit() {
+        assertEquals(new FileTarget(null, "GitlabCodeAdapter.java", null, null), TcAiPublicTool.file("GitlabCodeAdapter.java"));
+        assertEquals(new FileTarget("nori-tc-gateway", "a/$B-c_d.java", 7, 7), TcAiPublicTool.file("nori-tc-gateway:a/$B-c_d.java#L7"));
+        assertEquals(new FileTarget(null, "a/B.java", 100, 150), TcAiPublicTool.file("a/B.java#L100-L150"));
+        assertEquals(new FileTarget(null, "B.java", 1, Integer.MAX_VALUE), TcAiPublicTool.file("B.java#L1-L99999999999999999999"));
+        for (String file : List.of("a.java", "x:a.java#L1", "a".repeat(256))) {
+            assertEquals(file, TcAiPublicTool.CODE_READ.resource("7", Map.of("file", file)));
+        }
+        for (String file : List.of("", "/a.java", "a//b.java", "a/", "../a.java", "a/../b.java", "a/..", "a b.java", "가.java", "a.java\n",
+                "a.java#L0", "a.java#L01", "a.java#L", "a.java#5", "a.java#L5-", "a.java#L5-6", "a.java#L5-L4", "a.java#L99999999999-L88888888888",
+                ":a.java", "a:b:c.java", "a/b:c.java", "a\\b.java", "a".repeat(257))) {
+            assertNull(TcAiPublicTool.CODE_READ.resource("7", Map.of("file", file)), file);
+            assertThrows(IllegalArgumentException.class, () -> TcAiPublicTool.file(file));
+        }
+    }
+
+    @Test
+    void searchToolsNeedTheText() {
+        var input = new HashMap<>(period("service", "ALL"));
+        assertNull(TcAiPublicTool.LOG_SEARCH_ERRORS.resource("7", input));
+        input.put("text", "REDIS");
+        assertEquals("ALL", TcAiPublicTool.LOG_SEARCH_ERRORS.resource("7", input));
+        assertNull(TcAiPublicTool.LOG_ERRORS.resource("7", input));
     }
 
     @Test

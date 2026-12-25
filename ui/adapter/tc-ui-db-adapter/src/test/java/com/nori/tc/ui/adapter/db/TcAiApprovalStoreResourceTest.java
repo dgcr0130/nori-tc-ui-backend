@@ -50,6 +50,9 @@ class TcAiApprovalStoreResourceTest {
             "LOG_ERRORS, all, false",
             "TRACE_READ, 4bf92f3577b34da6a3ce929d0e0e4736, true", "TRACE_READ, 4BF92F3577B34DA6, false", "TRACE_READ, 4bf92f, false",
             "CODE_SEARCH, GatewayRuntime.start, true", "CODE_SEARCH, a b, false",
+            "CODE_READ, nori-tc-gateway:a/Session.java#L10-L20, true", "CODE_READ, Session.java, true", "CODE_READ, a/../b.java, false",
+            "LOG_SEARCH_ERRORS, ALL, true", "LOG_SEARCH_SERVICE, mes-backend, false", "LOG_SEARCH_EQUIPMENT, ETC_001, true",
+            "LOG_SEARCH_EQUIPMENT, ETC_999, false",
             "MODEL, ETC_001, true", "MODEL, ETC_999, false", "SELF, actor:7, true", "SELF, actor:8, false"})
     void sendApprovalAndPublicReadAgreeForEveryResourceKind(TcAiPublicTool tool, String resource, boolean allowed) {
         var scope = scope(tool, resource, null);
@@ -63,6 +66,7 @@ class TcAiApprovalStoreResourceTest {
         for (var tool : List.of(TcAiPublicTool.OVERVIEW, TcAiPublicTool.DEPLOYS, TcAiPublicTool.LOG_ERRORS)) assertNotNull(read(tool, "ALL"));
         assertNotNull(read(TcAiPublicTool.TRACE_READ, "0123456789abcdef"));
         assertNotNull(read(TcAiPublicTool.CODE_SEARCH, "GatewayRuntime"));
+        assertNotNull(read(TcAiPublicTool.CODE_READ, "GatewayRuntime.java#L1"));
         assertEquals(List.of(), lookups);
     }
 

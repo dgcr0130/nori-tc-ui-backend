@@ -1,5 +1,6 @@
 package com.nori.tc.ui.core.port.db;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -89,13 +90,17 @@ public enum TcAiPublicTool {
                     + "repairAction:string,taskId:string",
             Set.of("errorMessage"), "createdAt", "DLQ_READ"),
     LOG_ERRORS("tc.logs.errors", ResourceKind.SERVICE, "service:string,from:instant,to:instant",
-            "eventCode:string,exceptionType:string,level:string,logger:string,message:string,occurredAt:instant,"
-                    + "service:string,total.count:integer,total.firstAt:instant,total.lastAt:instant,traceId:string",
-            Set.of("message"), "occurredAt", "AI_LOG_READ"),
+            Outputs.COUNTED_LOG, Set.of("message"), "occurredAt", "AI_LOG_READ"),
     LOG_SERVICE("tc.logs.service", ResourceKind.SERVICE, "service:string,from:instant,to:instant",
             Outputs.LOG, Set.of("message"), "occurredAt", "AI_LOG_READ"),
     LOG_EQUIPMENT("tc.logs.equipment", ResourceKind.EQUIPMENT, "eqp:string,from:instant,to:instant",
             Outputs.LOG, Set.of("message"), "occurredAt", "AI_LOG_READ", "EQP_READ"),
+    LOG_SEARCH_ERRORS("tc.logs.searchErrors", ResourceKind.SERVICE, "service:string,text:string,from:instant,to:instant",
+            Outputs.COUNTED_LOG, Set.of("message"), "occurredAt", "AI_LOG_READ"),
+    LOG_SEARCH_SERVICE("tc.logs.searchService", ResourceKind.SERVICE, "service:string,text:string,from:instant,to:instant",
+            Outputs.COUNTED_LOG, Set.of("message"), "occurredAt", "AI_LOG_READ"),
+    LOG_SEARCH_EQUIPMENT("tc.logs.searchEquipment", ResourceKind.EQUIPMENT, "eqp:string,text:string,from:instant,to:instant",
+            Outputs.COUNTED_LOG, Set.of("message"), "occurredAt", "AI_LOG_READ", "EQP_READ"),
     TRACE_READ("tc.traces.read", ResourceKind.TRACE, "trace:string",
             "durationMs:integer,errorMessage:string,operation:string,parentSpanId:string,service:string,"
                     + "spanId:string,startedAt:instant,status:string",
@@ -105,6 +110,10 @@ public enum TcAiPublicTool {
             Set.of(), "startedAt", "AI_TRACE_READ"),
     CODE_SEARCH("tc.code.search", ResourceKind.SYMBOL, "symbol:string",
             "commit:string,endLine:integer,path:string,repository:string,snippet:string,startLine:integer",
+            Set.of("snippet"), null, "AI_CODE_READ"),
+    CODE_READ("tc.code.read", ResourceKind.FILE, "file:string",
+            "commit:string,endLine:integer,path:string,repository:string,snippet:string,startLine:integer,"
+                    + "totalLines:integer",
             Set.of("snippet"), null, "AI_CODE_READ");
 
     /** 전체 범위를 뜻하는 자원 값입니다. 대소문자까지 같아야 합니다. */
@@ -119,7 +128,7 @@ public enum TcAiPublicTool {
      * 형식과 허용 목록은 여기서만 정하고, 저장소에 있는 값인지는 판정 저장소가 확인합니다.
      */
     public enum ResourceKind {
-        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL;
+        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE;
 
         private static final int MAX_NAME_LENGTH = 64;
         private static final Pattern TRACE_ID = Pattern.compile("[0-9a-f]{16,32}");
@@ -131,10 +140,36 @@ public enum TcAiPublicTool {
                 case SERVICE -> resource.equals(ALL) || SERVICES.contains(resource);
                 case TRACE -> TRACE_ID.matcher(resource).matches();
                 case SYMBOL -> SYMBOL_NAME.matcher(resource).matches();
+                case FILE -> FileTarget.parse(resource) != null;
                 case ACTOR -> !resource.isBlank();
                 case EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE -> !resource.isBlank()
                         && resource.codePointCount(0, resource.length()) <= MAX_NAME_LENGTH;
             };
+        }
+    }
+
+    /**
+     * FILE 자원 값 {@code [저장소:]파일[#L시작[-L끝]]}을 나눈 것입니다. 저장소나 줄을 말하지 않았으면 null입니다.
+     *
+     * @param path 저장소 기준 전체 경로이거나 경로의 뒷부분
+     * @param startLine 1부터이며, 끝 줄을 포함합니다. int보다 큰 수는 int의 최댓값입니다.
+     */
+    public record FileTarget(String repository, String path, Integer startLine, Integer endLine) {
+        private static final int MAX_LENGTH = 256;
+        private static final Pattern FORMAT = Pattern.compile("(?:([A-Za-z0-9._-]{1,100}):)?([A-Za-z0-9_.$/-]+)"
+                + "(?:#L([1-9][0-9]*)(?:-L([1-9][0-9]*))?)?");
+        private static final BigInteger MAX_LINE = BigInteger.valueOf(Integer.MAX_VALUE);
+
+        /** 형식이 틀리면 null입니다. */
+        private static FileTarget parse(String resource) {
+            var parts = FORMAT.matcher(resource);
+            if (resource.length() > MAX_LENGTH || !parts.matches()
+                    || Arrays.stream(parts.group(2).split("/", -1)).anyMatch(part -> part.isEmpty() || part.equals(".."))) return null;
+            if (parts.group(3) == null) return new FileTarget(parts.group(1), parts.group(2), null, null);
+            var start = new BigInteger(parts.group(3));
+            var end = parts.group(4) == null ? start : new BigInteger(parts.group(4));
+            return end.compareTo(start) < 0 ? null
+                    : new FileTarget(parts.group(1), parts.group(2), start.min(MAX_LINE).intValue(), end.min(MAX_LINE).intValue());
         }
     }
 
@@ -144,6 +179,9 @@ public enum TcAiPublicTool {
     private static final class Outputs {
         private static final String LOG = "eventCode:string,exceptionType:string,level:string,logger:string,"
                 + "message:string,occurredAt:instant,service:string,traceId:string";
+        private static final String COUNTED_LOG = "eventCode:string,exceptionType:string,level:string,logger:string,"
+                + "message:string,occurredAt:instant,service:string,"
+                + "total.count:integer,total.firstAt:instant,total.lastAt:instant,traceId:string";
     }
 
     private static final Map<String, TcAiPublicTool> BY_ID = Arrays.stream(values())
@@ -199,6 +237,13 @@ public enum TcAiPublicTool {
     public static SequencedSet<String> services(String resource) {
         if (!ResourceKind.SERVICE.wellFormed(resource)) throw new IllegalArgumentException("허용하지 않은 서비스입니다.");
         return resource.equals(ALL) ? SERVICES : Collections.unmodifiableSequencedSet(new LinkedHashSet<>(List.of(resource)));
+    }
+
+    /** FILE 자원 값을 저장소·경로·줄로 나눕니다. */
+    public static FileTarget file(String resource) {
+        var target = FileTarget.parse(resource);
+        if (target == null) throw new IllegalArgumentException("파일 형식이 올바르지 않습니다.");
+        return target;
     }
 
     /** 인자 이름이 계약 입력과 정확히 같고 첫 인자가 자원 형식에 맞을 때만 자원 값을 돌려주며, 아니면 null입니다. */

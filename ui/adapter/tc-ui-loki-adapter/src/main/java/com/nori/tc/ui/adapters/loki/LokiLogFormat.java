@@ -59,24 +59,34 @@ final class LokiLogFormat {
         return matches("^(?:" + HEAD + "|" + EXCEPTION_NAME + "|" + CAUSED_BY + "|" + NORI_FRAME + ")");
     }
 
+    /** 머리 줄에 붙일 예외 줄입니다. */
+    static String shownTraceFilter() {
+        return matches(SHOWN_TRACE.pattern());
+    }
+
+    /** 설비 ID가 온전한 낱말로 든 줄입니다. */
+    static String equipmentFilter(final String eqpId) {
+        return "|= " + quote(eqpId) + " " + matches(equipmentExpression(eqpId));
+    }
+
     /**
-     * 설비 ID가 온전한 낱말로 든 줄입니다. 영문·숫자·밑줄이 이어지면 다른 ID입니다.
+     * 온전한 낱말로 든 설비 ID입니다. 영문·숫자·밑줄이 이어지면 다른 ID입니다.
      * 한글은 조사가 바로 붙으므로 ID의 그쪽 끝도 한글 같은 글자일 때만 이어진 낱말로 봅니다.
      */
-    static String equipmentFilter(final String eqpId) {
-        return "|= " + quote(eqpId) + " " + matches("(?:^|[^" + wordClass(eqpId.codePointAt(0)) + "])" + literal(eqpId)
-                + "(?:[^" + wordClass(eqpId.codePointBefore(eqpId.length())) + "]|$)");
+    static String equipmentExpression(final String eqpId) {
+        return "(?:^|[^" + wordClass(eqpId.codePointAt(0)) + "])" + literal(eqpId)
+                + "(?:[^" + wordClass(eqpId.codePointBefore(eqpId.length())) + "]|$)";
     }
 
     private static String wordClass(final int edge) {
         return "A-Za-z0-9_" + (edge > 127 && Character.isLetter(edge) ? "\\p{L}" : "");
     }
 
-    private static String literal(final String text) {
+    static String literal(final String text) {
         return text.replaceAll("[\\\\.+*?()|\\[\\]{}^$]", "\\\\$0");
     }
 
-    private static String matches(final String regex) {
+    static String matches(final String regex) {
         return "|~ " + quote(regex);
     }
 

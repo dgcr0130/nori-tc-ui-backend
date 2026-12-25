@@ -2,8 +2,11 @@ package com.nori.tc.ui.adapters.gitlab;
 
 import com.nori.tc.ui.adapters.gitlab.GitlabClient.Access;
 import com.nori.tc.ui.core.ai.source.TcAiCodePort;
+import com.nori.tc.ui.core.ai.source.TcAiSourceItem;
 import com.nori.tc.ui.core.ai.source.TcAiSourceResult;
 import com.nori.tc.ui.core.ai.source.TcAiSourceResult.Status;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool.FileTarget;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -27,16 +30,21 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** 소스 저장소(GitLab)에서 이름의 선언과 쓰인 곳을 찾아 코드 조각으로 돌려줍니다. */
+/** 소스 저장소(GitLab)에서 이름의 선언과 쓰인 곳이나 파일의 줄을 코드 조각으로 돌려줍니다. */
 public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
     /** 조각 수 상한 때문에 뒤 순서를 뺐다는 누락 사유입니다. */
     static final String SEARCH_LIMIT = "searchLimit";
     /** 한 줄이 조각 상한보다 길어 싣지 못했다는 누락 사유입니다. */
     static final String LINE_LIMIT = "lineLimit";
+    /** 이름에 맞는 파일이 여럿이라 줄 대신 후보만 준다는 누락 사유입니다. */
+    static final String AMBIGUOUS_FILE = "ambiguousFile";
 
     private static final Logger log = LoggerFactory.getLogger(GitlabCodeAdapter.class);
     private static final int MAX_SNIPPETS = 8;
     private static final int MAX_SNIPPET_CODE_POINTS = 1_800;
+    /** 응답 한 건이 받는 항목 수입니다. */
+    private static final int MAX_PARTS = 100;
+    private static final int MAX_CANDIDATES = 20;
     private static final int PARALLEL_READS = 5;
     /** 파일을 이만큼씩 분석하고, 뒤의 파일이 순서를 바꿀 수 있는지 다시 봅니다. */
     private static final int FILES_AT_ONCE = 50;
@@ -65,6 +73,21 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
 
     @Override
     public TcAiSourceResult<Snippet> search(final String symbol, final Instant deadline) {
+        return within(deadline, (access, pool) -> new Search(CodeSymbol.parse(symbol), access, pool).run());
+    }
+
+    @Override
+    public TcAiSourceResult<FilePart> read(final String file, final Instant deadline) {
+        var target = TcAiPublicTool.file(file);
+        return within(deadline, (access, pool) -> readFile(target, access, pool));
+    }
+
+    @FunctionalInterface
+    private interface Work<T extends TcAiSourceItem> {
+        TcAiSourceResult<T> run(Access access, ExecutorService pool) throws InterruptedException;
+    }
+
+    private <T extends TcAiSourceItem> TcAiSourceResult<T> within(final Instant deadline, final Work<T> work) {
         Instant now = clock.instant();
         if (!now.isBefore(deadline)) return empty(Status.TIMEOUT);
         final String current;
@@ -77,7 +100,7 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
         Duration tenth = Duration.between(now, deadline).dividedBy(10);
         var access = new Access(current, deadline.minus(tenth.compareTo(RETURN_MARGIN) < 0 ? tenth : RETURN_MARGIN));
         try (var pool = Executors.newFixedThreadPool(PARALLEL_READS, Thread.ofVirtual().factory())) {
-            return new Search(CodeSymbol.parse(symbol), access, pool).run();
+            return work.run(access, pool);
         } catch (GitlabReadException late) {
             return empty(Status.TIMEOUT);
         } catch (InterruptedException cancelled) {
@@ -91,8 +114,113 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
         client.close();
     }
 
-    private static TcAiSourceResult<Snippet> empty(final Status status) {
+    private static <T extends TcAiSourceItem> TcAiSourceResult<T> empty(final Status status) {
         return new TcAiSourceResult<>(status, List.of(), List.of(), List.of());
+    }
+
+    /** 저장소들의 원문입니다. 얻지 못한 저장소는 이유를 담습니다. */
+    private static List<RepositoryRead> readAll(final List<GitlabRepository> repositories, final Access access,
+                                                final ExecutorService pool) throws InterruptedException {
+        var reads = new ArrayList<RepositoryRead>();
+        for (var repository : repositories) reads.add(new RepositoryRead(repository, reads.size()));
+        each(pool, reads, read -> {
+            try {
+                read.archive = read.repository.current(access);
+            } catch (GitlabReadException failed) {
+                log.warn("AI_CODE_READ_FAILED. repository={}, reason={}", read.repository.name(), failed.getMessage());
+                read.failure = failed;
+            }
+        });
+        return reads;
+    }
+
+    /** 원문을 하나도 얻지 못한 결과입니다. */
+    private static <T extends TcAiSourceItem> TcAiSourceResult<T> unread(final List<RepositoryRead> reads) {
+        return empty(reads.stream().allMatch(read -> read.failure.deadline()) ? Status.TIMEOUT : Status.SOURCE_UNAVAILABLE);
+    }
+
+    private TcAiSourceResult<FilePart> readFile(final FileTarget target, final Access access, final ExecutorService pool)
+            throws InterruptedException {
+        var named = repositories.stream().filter(repository -> target.repository() == null || repository.name().equals(target.repository())).toList();
+        // 등록하지 않은 저장소는 읽을 수 없으므로 파일이 없다고 확정하지 않습니다.
+        if (named.isEmpty()) return new TcAiSourceResult<>(Status.PARTIAL, List.of(), List.of(target.repository()), List.of());
+        var reads = readAll(named, access, pool);
+        if (reads.stream().allMatch(read -> read.failure != null)) return unread(reads);
+        var reasons = new LinkedHashSet<String>();
+        reads.stream().filter(read -> read.failure != null).forEach(read -> reasons.add(read.repository.name()));
+        var files = matching(target, reads);
+        var parts = new ArrayList<FilePart>();
+        if (files.size() > 1) {
+            reasons.add(AMBIGUOUS_FILE);
+            if (files.size() > MAX_CANDIDATES) reasons.add(TcAiSourceResult.ITEM_LIMIT);
+            files.stream().limit(MAX_CANDIDATES).map(file -> whole(file, file.source().lineCount())).forEach(parts::add);
+        } else if (!files.isEmpty()) {
+            addLines(parts, reasons, target, files.getFirst());
+        }
+        // 파일을 끝까지 읽고 요청한 줄이 없음을 확인했으면 0건으로 확정합니다.
+        boolean certain = reasons.isEmpty() || parts.isEmpty() && reasons.equals(Set.of(TcAiSourceResult.LINE_RANGE));
+        var status = !certain ? Status.PARTIAL : parts.isEmpty() ? Status.EMPTY : Status.SUCCESS;
+        return new TcAiSourceResult<>(status, parts, List.copyOf(reasons), List.of());
+    }
+
+    /** 이름에 맞는 파일입니다. 시험이 아닌 파일이 있으면 시험 파일은 뺍니다. */
+    private static List<Candidate> matching(final FileTarget target, final List<RepositoryRead> reads) {
+        var files = reads.stream().filter(read -> read.archive != null).flatMap(read -> read.archive.files().keySet().stream()
+                .filter(path -> path.equals(target.path()) || path.endsWith("/" + target.path())).map(path -> new Candidate(read, path))).toList();
+        // 저장소와 전체 경로를 다 말했으면 그 파일입니다. 그러지 않으면 맨 위 폴더의 파일은 고를 방법이 없습니다.
+        var exact = files.stream().filter(file -> target.repository() != null && file.path().equals(target.path())).toList();
+        if (!exact.isEmpty()) return exact;
+        var main = files.stream().filter(file -> !isTest(file)).toList();
+        return main.isEmpty() ? files : main;
+    }
+
+    /** 요청한 줄을 파일 순서대로, 조각 상한을 넘지 않게 줄 경계에서 나누어 담습니다. */
+    private static void addLines(final List<FilePart> parts, final Set<String> reasons, final FileTarget target, final Candidate file) {
+        var source = file.source();
+        int total = source.lineCount();
+        if (target.startLine() == null && total == 0) {
+            parts.add(whole(file, 0));
+            return;
+        }
+        if (target.endLine() != null && target.endLine() > total) reasons.add(TcAiSourceResult.LINE_RANGE);
+        int end = target.endLine() == null ? total : Math.min(target.endLine(), total);
+        int next = target.startLine() == null ? 1 : target.startLine();
+        while (next <= end) {
+            int size = length(source.line(next - 1));
+            if (size > MAX_SNIPPET_CODE_POINTS) {
+                reasons.add(LINE_LIMIT);
+                next++;
+                continue;
+            }
+            if (parts.size() == MAX_PARTS) {
+                reasons.add(TcAiSourceResult.ITEM_LIMIT);
+                return;
+            }
+            int last = next;
+            while (last < end && size + 1 + length(source.line(last)) <= MAX_SNIPPET_CODE_POINTS) size += 1 + length(source.line(last++));
+            parts.add(new FilePart(file.ref() + ":" + next, file.repository(), file.path(), file.commit(), total, next, last,
+                    text(source, next - 1, last - 1)));
+            next = last + 1;
+        }
+    }
+
+    private static FilePart whole(final Candidate file, final int totalLines) {
+        return new FilePart(file.ref(), file.repository(), file.path(), file.commit(), totalLines, null, null, null);
+    }
+
+    private static boolean isTest(final Candidate file) {
+        return TEST_FOLDER.matcher(file.path()).find();
+    }
+
+    private static <T> void each(final ExecutorService pool, final List<T> targets, final Step<T> step) throws InterruptedException {
+        var tasks = targets.stream().map(target -> (Callable<Void>) () -> {
+            step.run(target);
+            return null;
+        }).toList();
+        for (var task : pool.invokeAll(tasks)) {
+            try { task.get(); }
+            catch (ExecutionException failed) { throw new IllegalStateException("소스 코드를 읽는 중 오류가 발생했습니다.", failed.getCause()); }
+        }
     }
 
     /** 저장소 하나의 원문이나, 원문을 얻지 못한 이유입니다. */
@@ -108,9 +236,25 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
         }
     }
 
-    private record Candidate(RepositoryRead source, String path) {
+    private record Candidate(RepositoryRead read, String path) {
         private byte[] content() {
-            return source.archive.files().get(path);
+            return read.archive.files().get(path);
+        }
+
+        private SourceFile source() {
+            return new SourceFile(path, new String(content(), StandardCharsets.UTF_8));
+        }
+
+        private String repository() {
+            return read.repository.name();
+        }
+
+        private String commit() {
+            return read.archive.commit();
+        }
+
+        private String ref() {
+            return "code:" + repository() + ":" + commit().substring(0, 12) + ":" + sha256(path).substring(0, 16);
         }
     }
 
@@ -118,7 +262,7 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
     private record Piece(Candidate file, int rank, int start, int end, String text) {}
 
     private static final Comparator<Piece> SHOW_ORDER = Comparator.comparingInt(Piece::rank)
-            .thenComparingInt(piece -> piece.file().source().order).thenComparing(piece -> piece.file().path())
+            .thenComparingInt(piece -> piece.file().read().order).thenComparing(piece -> piece.file().path())
             .thenComparingInt(Piece::start);
 
     /** 검색 한 번의 상태입니다. */
@@ -139,28 +283,13 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
         }
 
         private TcAiSourceResult<Snippet> run() throws InterruptedException {
-            var reads = new ArrayList<RepositoryRead>();
-            for (var repository : repositories) reads.add(new RepositoryRead(repository, reads.size()));
-            each(reads, this::readRepository);
+            var reads = readAll(repositories, access, pool);
             // 저장소 순서와 경로순이므로 순위가 같으면 앞의 파일이 먼저입니다.
             var candidates = reads.stream().filter(read -> read.archive != null).flatMap(read -> read.archive.files().keySet().stream()
                     .map(path -> new Candidate(read, path))).filter(this::mayHold).toList();
             var pieces = analyze(candidates.stream().filter(file -> !isTest(file)).toList());
-            if (pieces.isEmpty()) pieces = analyze(candidates.stream().filter(Search::isTest).toList());
+            if (pieces.isEmpty()) pieces = analyze(candidates.stream().filter(GitlabCodeAdapter::isTest).toList());
             return result(reads, pieces);
-        }
-
-        private static boolean isTest(final Candidate file) {
-            return TEST_FOLDER.matcher(file.path()).find();
-        }
-
-        private void readRepository(final RepositoryRead read) throws InterruptedException {
-            try {
-                read.archive = read.repository.current(access);
-            } catch (GitlabReadException failed) {
-                log.warn("AI_CODE_READ_FAILED. repository={}, reason={}", read.repository.name(), failed.getMessage());
-                read.failure = failed;
-            }
         }
 
         /** 이름이 글자 그대로 들어 있지 않은 파일은 분석하지 않습니다. */
@@ -179,14 +308,14 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
                 if (worst < SourceFile.DECLARATION) break;
                 if (!clock.instant().isBefore(access.deadline())) throw new GitlabReadException(true, "기한이 지났습니다.", null);
                 var pieces = Collections.synchronizedList(new ArrayList<>(kept));
-                each(files.subList(next, Math.min(files.size(), next + FILES_AT_ONCE)), file -> pieces.addAll(pieces(file, worst)));
+                each(pool, files.subList(next, Math.min(files.size(), next + FILES_AT_ONCE)), file -> pieces.addAll(pieces(file, worst)));
                 kept = pieces.stream().sorted(SHOW_ORDER).limit(MAX_SNIPPETS + 1).toList();
             }
             return kept;
         }
 
         private List<Piece> pieces(final Candidate file, final int worst) {
-            var source = new SourceFile(file.path(), new String(file.content(), StandardCharsets.UTF_8));
+            var source = file.source();
             var pieces = new ArrayList<Piece>();
             for (var found : source.find(symbol, worst)) add(pieces, file, source, found);
             return pieces;
@@ -261,9 +390,7 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
 
         private TcAiSourceResult<Snippet> result(final List<RepositoryRead> reads, final List<Piece> pieces) {
             var failed = reads.stream().filter(read -> read.failure != null).toList();
-            if (pieces.isEmpty() && failed.size() == reads.size()) {
-                return empty(failed.stream().allMatch(read -> read.failure.deadline()) ? Status.TIMEOUT : Status.SOURCE_UNAVAILABLE);
-            }
+            if (pieces.isEmpty() && failed.size() == reads.size()) return unread(reads);
             var reasons = new LinkedHashSet<String>();
             failed.forEach(read -> reasons.add(read.repository.name()));
             if (pieces.size() > MAX_SNIPPETS) reasons.add(SEARCH_LIMIT);
@@ -274,22 +401,9 @@ public final class GitlabCodeAdapter implements TcAiCodePort, AutoCloseable {
         }
 
         private Snippet snippet(final Piece piece) {
-            String repository = piece.file().source().repository.name();
-            String commit = piece.file().source().archive.commit();
-            String path = piece.file().path();
-            String ref = "code:" + repository + ":" + commit.substring(0, 12) + ":" + sha256(path).substring(0, 16) + ":" + (piece.start() + 1);
-            return new Snippet(ref, repository, path, commit, piece.start() + 1, piece.end() + 1, piece.text());
-        }
-
-        private <T> void each(final List<T> targets, final Step<T> step) throws InterruptedException {
-            var tasks = targets.stream().map(target -> (Callable<Void>) () -> {
-                step.run(target);
-                return null;
-            }).toList();
-            for (var task : pool.invokeAll(tasks)) {
-                try { task.get(); }
-                catch (ExecutionException failed) { throw new IllegalStateException("소스 코드를 읽는 중 오류가 발생했습니다.", failed.getCause()); }
-            }
+            var file = piece.file();
+            return new Snippet(file.ref() + ":" + (piece.start() + 1), file.repository(), file.path(), file.commit(),
+                    piece.start() + 1, piece.end() + 1, piece.text());
         }
     }
 

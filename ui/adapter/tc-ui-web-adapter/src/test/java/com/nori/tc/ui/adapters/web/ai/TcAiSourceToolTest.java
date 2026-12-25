@@ -44,7 +44,8 @@ class TcAiSourceToolTest {
 
     @ParameterizedTest
     @EnumSource(value = TcAiPublicTool.class, names = {"OVERVIEW", "DEPLOYS", "QUARANTINE", "REPAIR_TASKS",
-            "LOG_ERRORS", "LOG_SERVICE", "LOG_EQUIPMENT", "TRACE_READ", "TRACE_SEARCH", "CODE_SEARCH"})
+            "LOG_ERRORS", "LOG_SERVICE", "LOG_EQUIPMENT", "LOG_SEARCH_ERRORS", "LOG_SEARCH_SERVICE", "LOG_SEARCH_EQUIPMENT",
+            "TRACE_READ", "TRACE_SEARCH", "CODE_SEARCH", "CODE_READ"})
     void toolsWithoutASourceAnswerUnavailable(TcAiPublicTool tool) {
         TcAiToolConfigurations.runner().run(context -> {
             var registration = context.getBeansOfType(AiToolRegistration.class).values().stream()
@@ -188,6 +189,83 @@ class TcAiSourceToolTest {
         assertNull(item.time());
     }
 
+    @Test
+    void fileLinesAndCandidatesMoveOnlyTheirOwnFields() {
+        when(code.read(eq("Session.java#L3-L9"), any())).thenReturn(new TcAiSourceResult<>(Status.PARTIAL, List.of(
+                new TcAiCodePort.FilePart("code:1:3", "nori-tc-gateway", "a/Session.java", "0123abcd", 4, 3, 4, "int a;\nString password = \"fake\";")),
+                List.of("lineRange"), List.of()));
+        when(code.read(eq("Session.java"), any())).thenReturn(new TcAiSourceResult<>(Status.PARTIAL, List.of(
+                new TcAiCodePort.FilePart("code:1", "nori-tc-gateway", "a/Session.java", "0123abcd", 4, null, null, null),
+                new TcAiCodePort.FilePart("code:2", "nori-tc-gateway", "b/Session.java", "0123abcd", 9, null, null, null)),
+                List.of("ambiguousFile"), List.of()));
+        when(code.read(eq("Session.java#L99"), any())).thenReturn(new TcAiSourceResult<>(Status.EMPTY, List.of(), List.of("lineRange"), List.of()));
+        var tool = new TcAiCodeToolConfiguration(new TcAiVisibleApprovals(Set.of(), null), provider(code)).tcAiCodeRead();
+        var lines = handle(tool, TcAiPublicTool.CODE_READ, Map.of("file", "Session.java#L3-L9"));
+        assertEquals(AiToolResult.Status.PARTIAL, lines.status());
+        assertEquals(List.of("lineRange"), lines.missingFields());
+        assertEquals(Map.of("repository", "nori-tc-gateway", "path", "a/Session.java", "commit", "0123abcd", "totalLines", 4, "startLine", 3,
+                "endLine", 4, "snippet", "int a;\nString [마스킹]\";"), lines.items().getFirst().values());
+        var candidates = handle(tool, TcAiPublicTool.CODE_READ, Map.of("file", "Session.java"));
+        assertEquals(List.of("ambiguousFile"), candidates.missingFields());
+        assertEquals(Map.of("repository", "nori-tc-gateway", "path", "b/Session.java", "commit", "0123abcd", "totalLines", 9),
+                candidates.items().getLast().values());
+        var beyond = handle(tool, TcAiPublicTool.CODE_READ, Map.of("file", "Session.java#L99"));
+        var root = JSON.readTree(envelope(TcAiPublicTool.CODE_READ, beyond).body());
+        assertEquals("EMPTY", root.get("status").asString());
+        assertEquals("lineRange", root.at("/missingFields/0").asString());
+        assertEquals(AiToolResult.Status.FAILED, handle(tool, TcAiPublicTool.CODE_READ, Map.of("file", "../Session.java")).status());
+        verify(code, times(3)).read(any(), any());
+    }
+
+    @Test
+    void searchWordsReachEachSourceWithTheTotal() {
+        var entry = new TcAiLogPort.Entry("log:1", FROM, "tc-gateway", "WARN", "Session", "GW_X", null, null, "GW_X REDIS");
+        var found = new TcAiSourceResult<>(Status.SUCCESS, List.of(entry), List.of(), List.of(), new Total(1, FROM, FROM));
+        when(logs.searchErrors(any(), any(), any(), any(), any())).thenReturn(found);
+        when(logs.searchService(any(), any(), any(), any(), any())).thenReturn(found);
+        when(logs.searchEquipment(any(), any(), any(), any(), any())).thenReturn(found);
+        for (var tool : List.of(TcAiPublicTool.LOG_SEARCH_ERRORS, TcAiPublicTool.LOG_SEARCH_SERVICE, TcAiPublicTool.LOG_SEARCH_EQUIPMENT)) {
+            var result = search(tool, "REDIS\n연결 실패\n\"a\\b.*(");
+            assertEquals(AiToolResult.Status.SUCCESS, result.status());
+            assertEquals("summary", result.items().getFirst().ref());
+            assertEquals(Map.of("service", "tc-gateway", "level", "WARN", "logger", "Session", "eventCode", "GW_X", "message", "GW_X REDIS",
+                    "occurredAt", FROM.toString()), result.items().getLast().values());
+        }
+        var words = List.of("REDIS", "연결 실패", "\"a\\b.*(");
+        var services = new LinkedHashSet<>(List.of("tc-gateway"));
+        verify(logs).searchErrors(eq(services), eq(words), eq(FROM), eq(TO), any());
+        verify(logs).searchService(eq(services), eq(words), eq(FROM), eq(TO), any());
+        verify(logs).searchEquipment(eq("ETC_001"), eq(words), eq(FROM), eq(TO), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "a", " REDIS", "REDIS ", "REDIS\u00a0", "RE\tDIS", "REDIS\r", "REDIS\n", "\nREDIS", "aa\n\nbb", "aa\nb",
+            "aa\nbb\ncc\ndd", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+    void invalidWordsAreRejectedBeforeReading(String text) {
+        for (var tool : List.of(TcAiPublicTool.LOG_SEARCH_ERRORS, TcAiPublicTool.LOG_SEARCH_SERVICE, TcAiPublicTool.LOG_SEARCH_EQUIPMENT)) {
+            assertEquals(AiToolResult.Status.FAILED, search(tool, text).status());
+        }
+        assertEquals(AiToolResult.Status.FAILED, search(TcAiPublicTool.LOG_SEARCH_ERRORS, 12).status());
+        verifyNoInteractions(logs);
+    }
+
+    @Test
+    void longestWordsAreAccepted() {
+        when(logs.searchErrors(any(), any(), any(), any(), any())).thenReturn(new TcAiSourceResult<>(Status.EMPTY, List.of(), List.of(), List.of()));
+        assertEquals(AiToolResult.Status.EMPTY, search(TcAiPublicTool.LOG_SEARCH_ERRORS, "😀".repeat(64) + "\n가나\na b").status());
+    }
+
+    private AiToolResult search(TcAiPublicTool tool, Object text) {
+        var configuration = new TcAiLogToolConfiguration(new TcAiVisibleApprovals(Set.of(), null), provider(logs));
+        var input = new HashMap<>(arguments(tool));
+        input.put("text", text);
+        return handle(switch (tool) {
+            case LOG_SEARCH_ERRORS -> configuration.tcAiLogSearchErrors();
+            case LOG_SEARCH_SERVICE -> configuration.tcAiLogSearchService();
+            default -> configuration.tcAiLogSearchEquipment();
+        }, tool, input);
+    }
+
     private AiToolResult log(Set<String> blocked, String service) {
         var tool = new TcAiLogToolConfiguration(new TcAiVisibleApprovals(blocked, null), provider(logs)).tcAiLogErrors();
         return handle(tool, TcAiPublicTool.LOG_ERRORS, Map.of("service", service, "from", FROM.toString(), "to", TO.toString()));
@@ -202,8 +280,10 @@ class TcAiSourceToolTest {
             case SERVICE -> "tc-gateway";
             case TRACE -> TRACE;
             case SYMBOL -> "Session";
+            case FILE -> "Session.java";
             case ACTOR -> throw new IllegalArgumentException("인자가 없는 도구입니다.");
         });
+        if (tool.input().contains("text:string")) arguments.put("text", "REDIS");
         if (tool.input().contains("from:instant")) {
             arguments.put("from", FROM.toString());
             arguments.put("to", TO.toString());

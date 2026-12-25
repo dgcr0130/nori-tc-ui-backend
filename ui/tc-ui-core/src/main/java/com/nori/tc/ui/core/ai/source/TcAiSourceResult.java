@@ -10,7 +10,7 @@ import java.util.Objects;
  *
  * <ul>
  *   <li>SUCCESS: 요청 범위를 전부 읽었고 1건 이상입니다.</li>
- *   <li>EMPTY: 요청 범위를 전부 읽었고 0건임이 확정됐습니다.</li>
+ *   <li>EMPTY: 요청 범위를 전부 읽었고 0건임이 확정됐습니다. 사유는 {@link #LINE_RANGE} 하나만 있을 수 있습니다.</li>
  *   <li>PARTIAL: 일부만 읽었습니다. 사유가 반드시 있고, 시각 범위면 읽지 못한 구간을 적습니다.</li>
  *   <li>OUT_OF_RETENTION: 요청 기간 전체가 보관 기간 밖입니다.</li>
  *   <li>SOURCE_UNAVAILABLE: 원천이 응답하지 않습니다. TIMEOUT: 기한 안에 끝내지 못했습니다.</li>
@@ -25,6 +25,8 @@ public record TcAiSourceResult<T extends TcAiSourceItem>(Status status, List<T> 
                                                         List<Range> missingRanges, Total total) {
     /** 구간은 전부 확인했지만 항목 수 상한 때문에 오래된 항목을 뺐다는 사유입니다. */
     public static final String ITEM_LIMIT = "itemLimit";
+    /** 파일은 끝까지 읽었지만 요청한 줄이 파일의 끝보다 뒤라는 사유입니다. */
+    public static final String LINE_RANGE = "lineRange";
     /** 공통 외피 상한 99건에서 투영이 덧붙일 사유의 자리를 남긴 값입니다. */
     private static final int MAX_MISSING = 90;
 
@@ -57,7 +59,7 @@ public record TcAiSourceResult<T extends TcAiSourceItem>(Status status, List<T> 
         boolean complete = missingReasons.isEmpty() && missingRanges.isEmpty();
         require(switch (status) {
             case SUCCESS -> !items.isEmpty() && complete;
-            case EMPTY -> items.isEmpty() && complete;
+            case EMPTY -> items.isEmpty() && (complete || missingReasons.equals(List.of(LINE_RANGE)) && missingRanges.isEmpty());
             case PARTIAL -> !missingReasons.isEmpty();
             case OUT_OF_RETENTION, SOURCE_UNAVAILABLE, TIMEOUT -> items.isEmpty();
         }, "원천 결과의 상태와 내용이 맞지 않습니다: " + status);

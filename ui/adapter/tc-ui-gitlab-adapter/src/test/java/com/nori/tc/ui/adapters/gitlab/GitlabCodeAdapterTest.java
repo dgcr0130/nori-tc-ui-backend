@@ -1,5 +1,6 @@
 package com.nori.tc.ui.adapters.gitlab;
 
+import com.nori.tc.ui.core.ai.source.TcAiCodePort.FilePart;
 import com.nori.tc.ui.core.ai.source.TcAiCodePort.Snippet;
 import com.nori.tc.ui.core.ai.source.TcAiSourceResult;
 import com.nori.tc.ui.core.ai.source.TcAiSourceResult.Status;
@@ -389,6 +390,171 @@ class GitlabCodeAdapterTest {
         assertThat(result.missingReasons()).containsExactly("searchLimit");
         assertThat(result.items()).hasSize(8).isEqualTo(search(word).items());
         assertThat(result.items().getFirst().path()).endsWith("Session.java");
+    }
+
+    // ---- 파일 읽기
+
+    @ParameterizedTest
+    @ValueSource(strings = {MAIN + "Session.java", "Session.java", "demo/Session.java", "repo-a:Session.java", "repo-a:" + MAIN + "Session.java"})
+    void wholeFileIsReadByPathOrName(String file) {
+        var result = read(file);
+        assertThat(result.status()).isEqualTo(Status.SUCCESS);
+        assertThat(result.items()).hasSize(1);
+        var part = result.items().getFirst();
+        assertThat(part.snippet()).isEqualTo(SESSION.stripTrailing());
+        assertThat(List.of(part.repository(), part.path(), part.commit(), part.startLine(), part.endLine(), part.totalLines()))
+                .isEqualTo(List.of("repo-a", MAIN + "Session.java", FakeGitlab.commit("28"), 1, 37, 37));
+        assertThat(part.ref()).matches("code:repo-a:" + FakeGitlab.commit("28").substring(0, 12) + ":[0-9a-f]{16}:1");
+    }
+
+    @Test
+    void onlyTheRequestedLinesAreRead() {
+        assertThat(read("Session.java#L9").items()).extracting(FilePart::snippet).containsExactly("public class Session {");
+        var range = read("Session.java#L9-L11");
+        assertThat(range.status()).isEqualTo(Status.SUCCESS);
+        assertThat(range.items()).singleElement().satisfies(part -> {
+            assertThat(part.snippet()).isEqualTo(String.join("\n", SESSION.lines().toList().subList(8, 11)));
+            assertThat(List.of(part.startLine(), part.endLine(), part.totalLines())).containsExactly(9, 11, 37);
+        });
+        // 빈 줄도 파일의 줄입니다.
+        assertThat(read("Session.java#L2").items()).extracting(FilePart::snippet).containsExactly("");
+    }
+
+    @Test
+    void linesBeyondTheFileAreReported() {
+        var tail = read("Session.java#L37-L99");
+        assertThat(tail.status()).isEqualTo(Status.PARTIAL);
+        assertThat(tail.missingReasons()).containsExactly("lineRange");
+        assertThat(tail.items()).extracting(FilePart::snippet).containsExactly("}");
+        for (String lines : List.of("#L38", "#L38-L40", "#L99999999999")) {
+            var beyond = read("Session.java" + lines);
+            assertThat(beyond.status()).isEqualTo(Status.EMPTY);
+            assertThat(beyond.missingReasons()).containsExactly("lineRange");
+        }
+    }
+
+    @Test
+    void longFilesAreCutBetweenLinesWithoutLosingAny() {
+        var file = new StringBuilder();
+        for (int i = 1; i <= 300; i++) file.append("줄 ").append(i).append(" ").append("가😀".repeat(20)).append(i < 300 ? "\r\n" : "");
+        gitlab.add("31", "src/Long.java", "\uFEFF" + file);
+        var result = read("Long.java");
+        assertThat(result.status()).isEqualTo(Status.SUCCESS);
+        assertThat(result.items()).hasSizeGreaterThan(5).allMatch(part -> part.totalLines() == 300
+                && part.snippet().codePointCount(0, part.snippet().length()) <= 1_800);
+        assertThat(String.join("\n", result.items().stream().map(FilePart::snippet).toList())).isEqualTo(file.toString().replace("\r", ""));
+        assertThat(result.items().stream().skip(1).map(FilePart::startLine))
+                .isEqualTo(result.items().stream().limit(result.items().size() - 1).map(part -> part.endLine() + 1).toList());
+        assertThat(result.items().stream().map(FilePart::ref).distinct()).hasSameSizeAs(result.items());
+    }
+
+    @Test
+    void overlongLinesAndPartsBeyondTheLimitAreReported() {
+        gitlab.add("31", "web/min.js", "a\n" + "b".repeat(1_801) + "\n" + "c".repeat(1_800) + "\nd\n");
+        var wide = read("min.js");
+        assertThat(wide.status()).isEqualTo(Status.PARTIAL);
+        assertThat(wide.missingReasons()).containsExactly("lineLimit");
+        assertThat(wide.items()).extracting(FilePart::startLine).containsExactly(1, 3, 4);
+        assertThat(read("min.js#L2").items()).isEmpty();
+        assertThat(read("min.js#L2").status()).isEqualTo(Status.PARTIAL);
+
+        gitlab.add("31", "web/big.js", ("x".repeat(1_500) + "\n").repeat(101));
+        gitlab.push("31", "e".repeat(40));
+        var big = read("big.js");
+        assertThat(big.status()).isEqualTo(Status.PARTIAL);
+        assertThat(big.missingReasons()).containsExactly("itemLimit");
+        assertThat(big.items()).hasSize(100);
+        assertThat(big.items().getLast().endLine()).isEqualTo(100);
+        assertThat(read("big.js#L2-L101").status()).isEqualTo(Status.SUCCESS);
+    }
+
+    @Test
+    void severalFilesAreCandidatesWithoutCode() {
+        gitlab.add("31", "x/Session.java", "class Session {\n}\n");
+        gitlab.add("31", "x/MySession.java", "class MySession {\n}\n");
+        var result = read("Session.java#L1");
+        assertThat(result.status()).isEqualTo(Status.PARTIAL);
+        assertThat(result.missingReasons()).containsExactly("ambiguousFile");
+        assertThat(result.items()).extracting(FilePart::repository).containsExactly("repo-a", "repo-b");
+        assertThat(result.items()).extracting(FilePart::totalLines).containsExactly(37, 2);
+        assertThat(result.items()).allMatch(part -> part.snippet() == null && part.startLine() == null && part.endLine() == null);
+        assertThat(read("repo-b:Session.java").items()).extracting(FilePart::path).containsExactly("x/Session.java");
+        assertThat(read("x/Session.java").status()).isEqualTo(Status.SUCCESS);
+    }
+
+    /** 맨 위 폴더의 파일도 저장소와 함께 말하면 고를 수 있습니다. */
+    @Test
+    void repositoryAndWholePathChooseOneFile() {
+        for (String path : List.of("build.gradle.kts", "app/build.gradle.kts")) gitlab.add("31", path, "// " + path + "\n");
+        assertThat(read("build.gradle.kts").missingReasons()).containsExactly("ambiguousFile");
+        assertThat(read("repo-b:build.gradle.kts").items()).extracting(FilePart::snippet).containsExactly("// build.gradle.kts");
+    }
+
+    @Test
+    void moreThanTwentyCandidatesAreReported() {
+        for (int i = 10; i < 31; i++) gitlab.add("31", "m" + i + "/Same.java", "class Same {}\n");
+        var result = read("Same.java");
+        assertThat(result.items()).hasSize(20);
+        assertThat(result.missingReasons()).containsExactly("ambiguousFile", "itemLimit");
+    }
+
+    @Test
+    void testFilesAreCandidatesOnlyWhenNothingElseMatches() {
+        gitlab.add("28", "app/src/test/java/com/nori/demo/Session.java", "class Session {}\n");
+        gitlab.add("28", "app/src/test/java/com/nori/demo/OnlyTest.java", "class OnlyTest {}\n");
+        assertThat(read("Session.java").items()).extracting(FilePart::path).containsExactly(MAIN + "Session.java");
+        assertThat(read("OnlyTest.java").status()).isEqualTo(Status.SUCCESS);
+        assertThat(read("src/test/java/com/nori/demo/Session.java").items()).extracting(FilePart::snippet).containsExactly("class Session {}");
+    }
+
+    @Test
+    void missingAndExcludedFilesAreEmpty() {
+        gitlab.add("31", "src/ClientSecretLoader.java", "class ClientSecretLoader {}\n");
+        gitlab.add("31", "docs/a.java", "class A {}\n");
+        gitlab.add("31", "prod.env", "a=b\n");
+        for (String file : List.of("None.java", "ession.java", "ClientSecretLoader.java", "docs/a.java", "prod.env", "session.java")) {
+            assertThat(read(file)).as(file).isEqualTo(new TcAiSourceResult<FilePart>(Status.EMPTY, List.of(), List.of(), List.of()));
+        }
+    }
+
+    @Test
+    void emptyFileIsNotAMissingFile() {
+        gitlab.add("31", "pkg/__init__.py", "");
+        var result = read("__init__.py");
+        assertThat(result.status()).isEqualTo(Status.SUCCESS);
+        assertThat(result.items()).singleElement().matches(part -> part.totalLines() == 0 && part.snippet() == null);
+        assertThat(read("__init__.py#L1").status()).isEqualTo(Status.EMPTY);
+    }
+
+    @Test
+    void unreadRepositoriesKeepAFileFromBeingDeclaredMissing() {
+        gitlab.fail("/projects/31/repository/archive", FakeGitlab.body(500, "내부 오류"));
+        var found = read("Session.java");
+        assertThat(found.status()).isEqualTo(Status.PARTIAL);
+        assertThat(found.missingReasons()).containsExactly("repo-b");
+        assertThat(found.items()).hasSize(1);
+        assertThat(read("None.java").status()).isEqualTo(Status.PARTIAL);
+        assertThat(read("None.java").missingReasons()).containsExactly("repo-b");
+        assertThat(read("Session.java#L99").missingReasons()).containsExactly("repo-b", "lineRange");
+        // 말한 저장소만 읽습니다.
+        assertThat(read("repo-a:Session.java").status()).isEqualTo(Status.SUCCESS);
+        assertThat(read("repo-b:Session.java").status()).isEqualTo(Status.SOURCE_UNAVAILABLE);
+        assertThat(read("unknown:Session.java")).isEqualTo(new TcAiSourceResult<FilePart>(Status.PARTIAL, List.of(), List.of("unknown"), List.of()));
+    }
+
+    @Test
+    void fileReadUsesTheHeldSourceAndKeepsTheDeadline() {
+        read("Session.java");
+        search("Session");
+        read("Session.java");
+        assertThat(gitlab.count("/archive")).isEqualTo(2);
+        gitlab.fail("/repository/branches/", exchange -> Thread.sleep(10_000));
+        assertThat(adapter.read("Session.java", Instant.now().plusMillis(700)).status()).isEqualTo(Status.TIMEOUT);
+        assertThatThrownBy(() -> read("../Session.java")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private TcAiSourceResult<FilePart> read(String file) {
+        return adapter.read(file, Instant.now().plusSeconds(30));
     }
 
     // ---- 원천 장애와 기한

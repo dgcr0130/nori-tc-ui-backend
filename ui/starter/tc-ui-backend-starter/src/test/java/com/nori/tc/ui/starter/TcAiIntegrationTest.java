@@ -194,7 +194,7 @@ class TcAiIntegrationTest {
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
         assertTrue(registered.stream().allMatch(tool -> catalog.contract(tool) != null));
-        assertEquals(21, registered.size());
+        assertEquals(25, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
         assertEquals(5, results.size());

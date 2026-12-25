@@ -61,7 +61,7 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
             var traces = readTraces(kept, request, pool);
             if (!request.complete(reads)) return request.result(reads, kept, traces, null);
             // 상한을 넘으면 나머지는 본문 없이 끝까지 세어 정확한 총계를 냅니다.
-            all(pool, reads, ServiceRead::countRest);
+            all(pool, reads, read -> read.countRest(line -> true));
             Total total = rows.isEmpty() || !request.complete(reads) ? null
                     : new Total(reads.stream().mapToLong(read -> read.count).sum(),
                             LokiLine.instant(reads.stream().mapToLong(read -> read.first).min().orElseThrow()),
@@ -87,9 +87,7 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
 
     @Override
     public TcAiSourceResult<Entry> equipment(final String eqpId, final Instant from, final Instant to, final Instant deadline) {
-        var servers = new LinkedHashSet<>(TcAiPublicTool.SERVICES);
-        servers.remove(LokiLogFormat.FRONT);
-        return within(servers, from, to, deadline, service -> LokiLogFormat.equipmentFilter(eqpId), (request, reads, pool) -> {
+        return within(servers(), from, to, deadline, service -> LokiLogFormat.equipmentFilter(eqpId), (request, reads, pool) -> {
             all(pool, reads, read -> read.collect(LINE_LIMIT + 1, line -> true));
             var kept = keep(newestFirst(reads), LINE_LIMIT, request);
             var traces = readTraces(kept, request, pool);
@@ -104,11 +102,114 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
     }
 
     @Override
+    public TcAiSourceResult<Entry> searchErrors(final SequencedSet<String> services, final List<String> words, final Instant from,
+                                                final Instant to, final Instant deadline) {
+        return search(services, LogSearch.errors(words), ERROR_LIMIT, from, to, deadline);
+    }
+
+    @Override
+    public TcAiSourceResult<Entry> searchService(final SequencedSet<String> services, final List<String> words, final Instant from,
+                                                 final Instant to, final Instant deadline) {
+        return search(services, LogSearch.service(words), LINE_LIMIT, from, to, deadline);
+    }
+
+    @Override
+    public TcAiSourceResult<Entry> searchEquipment(final String eqpId, final List<String> words, final Instant from, final Instant to,
+                                                   final Instant deadline) {
+        return search(servers(), LogSearch.equipment(eqpId, words), LINE_LIMIT, from, to, deadline);
+    }
+
+    /**
+     * 예외 줄 없이도 맞는 줄과, 예외 줄이 있어야 맞는 줄을 따로 찾아 합칩니다. 둘은 겹치지 않으므로 더하면 전체 건수입니다.
+     */
+    private TcAiSourceResult<Entry> search(final Collection<String> services, final LogSearch search, final int limit,
+                                           final Instant from, final Instant to, final Instant deadline) {
+        return within(services, from, to, deadline, search::lineFilter, (request, reads, pool) -> {
+            all(pool, reads, read -> read.find(limit + 1, line -> alone(search, read.scan.service(), line)));
+            var rows = new ArrayList<>(newestFirst(reads));
+            // 오래 걸리는 나머지를 읽다 기한이 지나도 보여 줄 줄의 예외는 붙어 있도록 먼저 읽습니다.
+            var traces = readTraces(rows.subList(0, Math.min(limit, rows.size())), request, pool);
+            all(pool, reads, read -> read.countRest(line -> alone(search, read.scan.service(), line)));
+            var joined = readJoined(search, reads, request, pool);
+            joined.forEach(found -> {
+                rows.add(found.row());
+                if (found.trace() != null) traces.put(found.row(), found.trace());
+            });
+            rows.sort(NEWEST_FIRST);
+            var kept = keep(rows, limit, request);
+            Total total = rows.isEmpty() || !request.complete(reads) ? null
+                    : new Total(reads.stream().mapToLong(read -> read.count).sum() + joined.size(),
+                            LokiLine.instant(Math.min(reads.stream().mapToLong(read -> read.first).min().orElseThrow(),
+                                    rows.getLast().line().nanos())),
+                            rows.getFirst().line().time());
+            return request.result(reads, kept, traces, total);
+        });
+    }
+
+    /** 예외 줄 없이도 맞는 줄입니다. 딸린 예외 줄은 혼자서 항목이 되지 않습니다. */
+    private static boolean alone(final LogSearch search, final String service, final LokiLine line) {
+        return (service.equals(LokiLogFormat.FRONT) || !LokiLogFormat.isTrace(line)) && search.matches(service, line, null);
+    }
+
+    /** 예외 줄이 있어야 맞는 머리 줄입니다. 머리 줄을 찾지 못한 예외 줄이면 trace가 null입니다. */
+    private record Joined(Row row, Trace trace) {}
+
+    /** 찾는 말이 하나라도 든 예외 줄을 모두 찾아, 그 머리 줄과 예외 줄을 다시 읽어 함께 맞춰 봅니다. */
+    private List<Joined> readJoined(final LogSearch search, final List<ServiceRead> reads, final Request request,
+                                    final ExecutorService pool) throws InterruptedException {
+        var hits = reads.stream().map(read -> read.scan.service()).filter(service -> !service.equals(LokiLogFormat.FRONT))
+                .map(service -> new ServiceRead(new LokiScan(client, service, search.traceFilter(), request.from, request.to, request.stop)))
+                .toList();
+        all(pool, hits, read -> read.find(Integer.MAX_VALUE, line -> true));
+        var around = new ArrayList<ServiceRead>();
+        for (var hit : hits) {
+            request.missExceptionLines(hit);
+            around.addAll(traceReads(hit.scan.service(), hit.rows.reversed().stream().map(line -> line.nanos()).toList(), TRACE_SPAN - 1, request));
+        }
+        var found = new HashMap<ServiceRead, List<Joined>>();
+        around.forEach(read -> found.put(read, new ArrayList<>()));
+        all(pool, around, read -> {
+            read.collect(Integer.MAX_VALUE, line -> false);
+            joined(search, read, request, found.get(read));
+            read.lines.clear();
+        });
+        around.forEach(request::missExceptionLines);
+        return around.stream().flatMap(read -> found.get(read).stream()).toList();
+    }
+
+    private static void joined(final LogSearch search, final ServiceRead read, final Request request, final List<Joined> found) {
+        String service = read.scan.service();
+        var traces = LokiLogFormat.traces(read.lines, read.scan.gaps());
+        var headed = new HashSet<String>();
+        for (var line : read.lines.reversed()) {
+            var trace = traces.get(line);
+            if (trace != null) {
+                headed.add(line.pod());
+                if (!search.matches(service, line, null) && search.matches(service, line, trace)) {
+                    found.add(new Joined(new Row(service, line), trace));
+                }
+            } else if (!headed.contains(line.pod()) && read.scan.gaps().isEmpty() && line.nanos() - request.from >= TRACE_SPAN
+                    && search.matches(service, line, null)) {
+                // 구간 맨 앞의 예외 줄은 구간 밖에서 난 사건의 것이므로 넣지 않습니다.
+                found.add(new Joined(new Row(service, line), null));
+            }
+        }
+    }
+
+    @Override
     public void close() {
         client.close();
     }
 
+    private static SequencedSet<String> servers() {
+        var servers = new LinkedHashSet<>(TcAiPublicTool.SERVICES);
+        servers.remove(LokiLogFormat.FRONT);
+        return servers;
+    }
+
     private record Row(String service, LokiLine line) {}
+
+    private static final Comparator<Row> NEWEST_FIRST = Comparator.comparingLong((Row row) -> row.line().nanos()).reversed();
 
     @FunctionalInterface
     private interface Reading {
@@ -159,7 +260,7 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
     /** 여러 서비스를 합친 최신순입니다. 같은 시각이면 서비스 순서를 따릅니다. */
     private static List<Row> newestFirst(final List<ServiceRead> reads) {
         return reads.stream().flatMap(read -> read.rows.stream().map(line -> new Row(read.scan.service(), line)))
-                .sorted(Comparator.comparingLong((Row row) -> row.line().nanos()).reversed()).toList();
+                .sorted(NEWEST_FIRST).toList();
     }
 
     /** 상한까지만 남깁니다. 서비스마다 상한보다 하나 더 읽었으므로 뺀 줄보다 최신인 줄은 모두 읽은 것입니다. */
@@ -179,22 +280,30 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
             }
         }
         var reads = new ArrayList<ServiceRead>();
-        headsByService.forEach((service, heads) -> {
-            long start = heads.getFirst();
-            for (int i = 0; i < heads.size(); i++) {
-                if (i + 1 < heads.size() && heads.get(i + 1) - heads.get(i) <= TRACE_JOIN) continue;
-                reads.add(new ServiceRead(new LokiScan(client, service, LokiLogFormat.traceFilter(), start,
-                        Math.min(heads.get(i) + TRACE_SPAN, request.to), request.stop)));
-                if (i + 1 < heads.size()) start = heads.get(i + 1);
-            }
-        });
+        headsByService.forEach((service, heads) -> reads.addAll(traceReads(service, heads, 0, request)));
         all(pool, reads, read -> read.collect(Integer.MAX_VALUE, line -> false));
         var traces = new HashMap<Row, Trace>();
         for (var read : reads) {
-            for (var gap : read.scan.gaps()) request.missLines(read.scan.service() + ":exceptionLines", gap.from(), gap.to());
+            request.missExceptionLines(read);
             LokiLogFormat.traces(read.lines, read.scan.gaps()).forEach((line, trace) -> traces.put(new Row(read.scan.service(), line), trace));
         }
         return traces;
+    }
+
+    /**
+     * 시각마다 그 뒤의 머리 줄과 예외 줄을 읽을 준비를 합니다. 가까운 시각들은 한 번에 읽습니다.
+     *
+     * @param before 시각보다 이만큼 앞에서부터 읽습니다.
+     */
+    private List<ServiceRead> traceReads(final String service, final List<Long> oldestFirst, final long before, final Request request) {
+        var reads = new ArrayList<ServiceRead>();
+        for (int i = 0, first = 0; i < oldestFirst.size(); i++) {
+            if (i + 1 < oldestFirst.size() && oldestFirst.get(i + 1) - oldestFirst.get(i) <= TRACE_JOIN) continue;
+            reads.add(new ServiceRead(new LokiScan(client, service, LokiLogFormat.traceFilter(),
+                    Math.max(oldestFirst.get(first) - before, request.from), Math.min(oldestFirst.get(i) + TRACE_SPAN, request.to), request.stop)));
+            first = i + 1;
+        }
+        return reads;
     }
 
     private static TcAiSourceResult<Entry> empty(final Status status) {
@@ -223,8 +332,14 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
             rows.forEach(this::count);
         }
 
-        private void countRest() throws InterruptedException {
-            while (!scan.done()) scan.next().forEach(this::count);
+        /** {@link #collect}와 같지만 항목이 되지 않는 줄은 들고 있지 않습니다. */
+        private void find(final int enough, final Predicate<LokiLine> row) throws InterruptedException {
+            while (!scan.done() && rows.size() < enough) scan.next().stream().filter(row).forEach(rows::add);
+            rows.forEach(this::count);
+        }
+
+        private void countRest(final Predicate<LokiLine> row) throws InterruptedException {
+            while (!scan.done()) scan.next().stream().filter(row).forEach(this::count);
         }
 
         private void count(final LokiLine line) {
@@ -254,6 +369,10 @@ public final class LokiLogAdapter implements TcAiLogPort, AutoCloseable {
 
         private void missLines(final String reason, final long start, final long end) {
             miss(reason, LokiLine.instant(start), LokiLine.instant(end));
+        }
+
+        private void missExceptionLines(final ServiceRead read) {
+            for (var gap : read.scan.gaps()) missLines(read.scan.service() + ":exceptionLines", gap.from(), gap.to());
         }
 
         /** 지금까지 상한 말고는 빠진 것이 없는지입니다. */

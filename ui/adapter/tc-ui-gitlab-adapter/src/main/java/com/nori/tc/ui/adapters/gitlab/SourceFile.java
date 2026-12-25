@@ -91,6 +91,10 @@ final class SourceFile {
         return found;
     }
 
+    int lineCount() {
+        return text.isEmpty() ? 0 : lineStarts.length;
+    }
+
     /** 줄바꿈을 뺀 한 줄입니다. */
     String line(final int line) {
         int end = line + 1 < lineStarts.length ? lineStarts[line + 1] : text.length();

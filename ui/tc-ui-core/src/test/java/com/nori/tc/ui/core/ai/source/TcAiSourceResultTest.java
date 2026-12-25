@@ -31,6 +31,24 @@ class TcAiSourceResultTest {
         rejected(Status.EMPTY, List.of(), List.of(), List.of(RANGE), null);
     }
 
+    /** 파일을 끝까지 읽어 그 줄이 없음을 확인한 경우만 사유가 있어도 0건으로 확정합니다. */
+    @Test
+    void onlyLinesBeyondTheFileMayExplainAnEmptyResult() {
+        assertDoesNotThrow(() -> new TcAiSourceResult<>(Status.EMPTY, List.of(), List.of(TcAiSourceResult.LINE_RANGE), List.of()));
+        rejected(Status.EMPTY, List.of(), List.of(TcAiSourceResult.LINE_RANGE, "source"), List.of(), null);
+        rejected(Status.EMPTY, List.of(), List.of(TcAiSourceResult.LINE_RANGE), List.of(RANGE), null);
+        rejected(Status.SUCCESS, ROWS, List.of(TcAiSourceResult.LINE_RANGE), List.of(), null);
+    }
+
+    @Test
+    void filePartsHaveAllOrNoneOfTheLines() {
+        assertDoesNotThrow(() -> new TcAiCodePort.FilePart("r", "repo", "a.java", "c", 0, null, null, null));
+        assertDoesNotThrow(() -> new TcAiCodePort.FilePart("r", "repo", "a.java", "c", 2, 1, 2, "a\nb"));
+        assertThrows(IllegalArgumentException.class, () -> new TcAiCodePort.FilePart("r", "repo", "a.java", "c", 2, 1, 2, null));
+        assertThrows(IllegalArgumentException.class, () -> new TcAiCodePort.FilePart("r", "repo", "a.java", "c", 2, null, null, "a"));
+        assertThrows(IllegalArgumentException.class, () -> new TcAiCodePort.FilePart("r", "repo", "a.java", "c", 2, 1, 3, "a"));
+    }
+
     @Test
     void partialResultsNeedAReasonButMayHaveNoItems() {
         assertDoesNotThrow(() -> new TcAiSourceResult<>(Status.PARTIAL, List.of(), List.of("deadline"), List.of(RANGE)));

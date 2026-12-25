@@ -412,6 +412,196 @@ class LokiLogAdapterTest {
         }
     }
 
+    // ---- 낱말 검색
+
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '`', value = {
+            "redis; GW_REDIS_DOWN 연결 끊김; GW_KAFKA_DOWN 연결 끊김", "ReDiS; redis timeout; radis timeout", "a.b*(1)+?; x a.b*(1)+? y; x aXb*(1)+? y",
+            "[x]{2}|^$; id [x]{2}|^$ 끝; id xx 끝", "\"id\":\"7\"; {\"id\":\"7\"}; {id:7}", "C:\\tmp\\n; 경로 C:\\tmp\\n1; 경로 C:/tmp/n1",
+            "연결 실패; 서버 연결 실패함; 연결은 실패", "\\d+; 식 \\d+ 오류; 식 55 오류"})
+    void wordsAreFoundLiterallyIgnoringCase(String word, String matching, String other) {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", matching));
+        loki.add(GATEWAY, "g", at(1), head("WARN ", "", other));
+        for (var result : List.of(searchErrors(GATEWAY, word), searchService(GATEWAY, word))) {
+            assertEquals(Status.SUCCESS, result.status());
+            assertEquals(List.of(matching), messages(result));
+            assertEquals(new Total(1, AT, AT), result.total());
+        }
+    }
+
+    @Test
+    void everyWordIsNeededAndTheStorageFiltersThemFirst() {
+        loki.add(GATEWAY, "g", at(0), head("INFO ", "", "alpha beta gamma"));
+        loki.add(GATEWAY, "g", at(1), head("ERROR", "", "gamma ALPHA"));
+        loki.add(GATEWAY, "g", at(2), head("INFO ", "", "alpha"));
+        assertEquals(List.of("gamma ALPHA", "alpha beta gamma"), messages(searchService(GATEWAY, "Alpha", "gamma")));
+        assertEquals(List.of("alpha beta gamma"), messages(searchService(GATEWAY, "gamma", "alpha", "beta")));
+        assertEquals(List.of("gamma ALPHA"), messages(searchErrors(GATEWAY, "alpha", "gamma")));
+        assertTrue(loki.queries.stream().allMatch(query -> query.filter().contains("Caused by") || query.filter().contains("(?i:alpha)")
+                || query.filter().contains("(?i:Alpha)")));
+    }
+
+    /** 앱 이름·스레드·레벨·줄 앞의 시각은 보여 주는 본문이 아닙니다. */
+    @ParameterizedTest
+    @CsvSource({"tc-gateway-app", "PROCESSED", "main", "WARN", "2026-12-23", "19:36"})
+    void placesAroundTheMessageAreNotResults(String word) {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", "본문"));
+        assertEquals(new TcAiSourceResult<Entry>(Status.EMPTY, List.of(), List.of(), List.of()), searchErrors(GATEWAY, word));
+        assertEquals(Status.EMPTY, searchService(GATEWAY, word).status());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"session", "4bf92f3577", "GW_START", "SocketException"})
+    void loggerTraceEventCodeAndExceptionNameAreSearched(String word) {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "4bf92f3577b34da6", "GW_START. 시작"));
+        loki.add(GATEWAY, "g", at(1), "java.net.SocketException");
+        assertEquals(List.of("GW_START. 시작\njava.net.SocketException"), messages(searchErrors(GATEWAY, word)));
+    }
+
+    @Test
+    void wordsOnlyInExceptionLinesReturnTheHeadOnce() {
+        loki.add(GATEWAY, "g", at(0), head("ERROR", "", "처리 실패"));
+        loki.add(GATEWAY, "other", at(1), head("ERROR", "", "다른 pod"));
+        loki.add(GATEWAY, "g", at(1), "java.lang.IllegalStateException: REDIS 끊김");
+        loki.add(GATEWAY, "g", at(2), "\tat com.nori.Redis.read(Redis.java:1)");
+        loki.add(GATEWAY, "g", at(3), "\tat org.example.OnlyInHiddenFrame.run(A.java:1)");
+        loki.add(GATEWAY, "g", at(10), head("INFO ", "", "REDIS 재연결"));
+        loki.add(GATEWAY, "g", at(11), "java.lang.IllegalStateException: redis 다시 끊김");
+        String failed = "처리 실패\njava.lang.IllegalStateException: REDIS 끊김\n\tat com.nori.Redis.read(Redis.java:1)";
+
+        var errors = searchErrors(GATEWAY, "redis");
+        assertEquals(List.of(failed), messages(errors));
+        assertEquals("java.lang.IllegalStateException", errors.items().getFirst().exceptionType());
+        assertEquals(new Total(1, AT, AT), errors.total());
+
+        var all = searchService(GATEWAY, "redis");
+        assertEquals(Status.SUCCESS, all.status());
+        assertEquals(List.of("REDIS 재연결\njava.lang.IllegalStateException: redis 다시 끊김", failed), messages(all));
+        assertEquals(new Total(2, time(0), time(10)), all.total());
+        // 낱말이 머리 줄과 예외 줄에 나뉘어 있어도 같은 로그입니다.
+        assertEquals(List.of(failed), messages(searchService(GATEWAY, "redis", "처리")));
+        // 보여 주지 않는 줄에만 있는 낱말은 결과가 아닙니다.
+        assertEquals(Status.EMPTY, searchService(GATEWAY, "OnlyInHiddenFrame").status());
+    }
+
+    @Test
+    void exceptionLinesWithoutAHeadAreLinesUnlessTheEventIsBeforeThePeriod() {
+        loki.add(GATEWAY, "g", nanos(FROM) - 1, head("ERROR", "", "구간 앞"));
+        loki.add(GATEWAY, "g", nanos(FROM), "java.lang.IllegalStateException: REDIS 구간 앞의 예외");
+        assertEquals(Status.EMPTY, searchService(GATEWAY, "REDIS").status());
+        loki.add(GATEWAY, "g", at(0), "java.lang.IllegalStateException: REDIS 머리 줄 없음");
+        assertEquals(List.of("java.lang.IllegalStateException: REDIS 머리 줄 없음"), messages(searchService(GATEWAY, "REDIS")));
+        assertEquals(Status.EMPTY, searchErrors(GATEWAY, "REDIS").status());
+    }
+
+    @Test
+    void equipmentAndWordsMayBeOnDifferentLinesOfOneEvent() {
+        loki.add("tc-business", "b", at(0), head("ERROR", "", "ETC_004 처리 실패"));
+        loki.add("tc-business", "b", at(1), "java.lang.IllegalStateException: REDIS 끊김");
+        loki.add(GATEWAY, "g", at(20), head("WARN ", "", "REDIS 끊김"));
+        loki.add(GATEWAY, "g", at(21), "java.lang.IllegalStateException: ETC_004 없음");
+        loki.add(GATEWAY, "g", at(30), head("WARN ", "", "ETC_0041 REDIS 끊김"));
+        loki.add(GATEWAY, "g", at(40), head("INFO ", "", "ETC_004 redis 정상"));
+        loki.add(FRONT, "f", at(50), access("GET /ETC_004?q=redis HTTP/1.1", 500, "Mozilla"));
+        var result = logs.searchEquipment("ETC_004", List.of("Redis"), FROM, NOW, deadline());
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(List.of("ETC_004 redis 정상", "REDIS 끊김\njava.lang.IllegalStateException: ETC_004 없음",
+                "ETC_004 처리 실패\njava.lang.IllegalStateException: REDIS 끊김"), messages(result));
+        assertEquals(new Total(3, time(0), time(40)), result.total());
+    }
+
+    @Test
+    void frontAccessLinesAreSearchedWithoutHealthChecks() {
+        loki.add(FRONT, "f", at(0), access("GET /api/eqp HTTP/1.1", 502, "Mozilla"));
+        loki.add(FRONT, "f", at(1), access("GET /api/eqp HTTP/1.1", 200, "Mozilla"));
+        loki.add(FRONT, "f", at(2), access("GET /api/eqp HTTP/1.1", 200, "kube-probe/1.32"));
+        assertEquals(new Total(1, AT, AT), searchErrors(FRONT, "/API/eqp").total());
+        assertEquals(new Total(2, time(0), time(1)), searchService(FRONT, "/API/eqp").total());
+    }
+
+    /** 가려서 보여 주지 않는 값을 낱말로 맞혀 볼 수 없습니다. */
+    @Test
+    void maskedValuesCannotBeProbed() {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", "로그인 password=fake-value " + "가".repeat(2_500) + " 끝낱말"));
+        assertEquals(Status.EMPTY, searchErrors(GATEWAY, "fake-value").status());
+        assertEquals(1, searchErrors(GATEWAY, "로그인").items().size());
+        assertEquals(1, searchErrors(GATEWAY, "끝낱말").items().size());
+    }
+
+    /** 저장소가 준 줄이 아니라 확인을 통과한 줄만 셉니다. */
+    @Test
+    void matchesBeyondTheLimitAreCountedExactly() {
+        for (int i = 0; i < 1_300; i++) loki.add(GATEWAY, "g", at(i * 10), head("INFO ", "", (i % 2 == 0 ? "main 줄 " : "줄 ") + i));
+        loki.add(GATEWAY, "g", at(5), head("INFO ", "", "예외가 있는 줄"));
+        loki.add(GATEWAY, "g", at(6), "java.lang.IllegalStateException: MAIN 실패");
+        var result = searchService(GATEWAY, "main");
+        assertEquals(Status.PARTIAL, result.status());
+        assertEquals(List.of(TcAiSourceResult.ITEM_LIMIT), result.missingReasons());
+        assertEquals(100, result.items().size());
+        assertEquals("main 줄 1298", result.items().getFirst().message());
+        assertEquals("main 줄 1100", result.items().getLast().message());
+        assertEquals(new Total(651, time(0), time(12_980)), result.total());
+        assertEquals(List.of(new Range(FROM, time(10_981))), result.missingRanges());
+    }
+
+    @Test
+    void nothingFoundIsCertainOnlyWhenEverythingWasRead() {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", "본문"));
+        var services = services(GATEWAY, "tc-business");
+        assertEquals(Status.EMPTY, logs.searchErrors(services, List.of("REDIS"), FROM, NOW, deadline()).status());
+
+        loki.fail(query -> query.service().equals("tc-business") && !query.filter().contains("Caused by"), FakeLoki.body(503, ""));
+        var partial = logs.searchErrors(services, List.of("본문"), FROM, NOW, deadline());
+        assertEquals(Status.PARTIAL, partial.status());
+        assertEquals(List.of("본문"), messages(partial));
+        assertEquals(List.of("tc-business:source"), partial.missingReasons());
+        assertEquals(List.of(new Range(FROM, NOW)), partial.missingRanges());
+        assertNull(partial.total());
+    }
+
+    @Test
+    void unreadExceptionLinesLeaveTheSearchIncomplete() {
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", "본문"));
+        loki.fail(query -> query.filter().contains("Caused by"), FakeLoki.body(500, ""));
+        var result = searchErrors(GATEWAY, "REDIS");
+        assertEquals(Status.PARTIAL, result.status());
+        assertEquals(List.of("tc-gateway:exceptionLines"), result.missingReasons());
+        assertEquals(List.of(new Range(FROM, NOW)), result.missingRanges());
+    }
+
+    @Test
+    void searchKeepsRetentionDeadlineAndSourceFailures() {
+        Instant oldest = NOW.minus(Duration.ofHours(720));
+        loki.add(GATEWAY, "g", at(0), head("WARN ", "", "본문"));
+        var clipped = logs.searchErrors(services(GATEWAY), List.of("본문"), oldest.minusSeconds(60), NOW, deadline());
+        assertEquals(List.of("retention"), clipped.missingReasons());
+        assertEquals(1, clipped.items().size());
+        assertNull(clipped.total());
+        assertEquals(Status.OUT_OF_RETENTION, logs.searchService(services(GATEWAY), List.of("본문"), Instant.EPOCH, oldest, deadline()).status());
+        assertEquals(Status.TIMEOUT, logs.searchErrors(services(GATEWAY), List.of("본문"), FROM, NOW, clock.instant()).status());
+
+        loki.fail(query -> query.to() <= nanos(NOW.minus(Duration.ofHours(24))), exchange -> Thread.sleep(10_000));
+        var late = logs.searchErrors(services(GATEWAY), List.of("본문"), NOW.minus(Duration.ofHours(48)), NOW, clock.instant().plusMillis(1_500));
+        assertEquals(Status.PARTIAL, late.status());
+        assertEquals(List.of("본문"), messages(late));
+        assertTrue(late.missingReasons().contains("tc-gateway:deadline"));
+
+        loki.fail(query -> true, FakeLoki.body(500, ""));
+        assertEquals(Status.SOURCE_UNAVAILABLE, searchErrors(GATEWAY, "본문").status());
+    }
+
+    private TcAiSourceResult<Entry> searchErrors(String service, String... words) {
+        return logs.searchErrors(services(service), List.of(words), FROM, NOW, deadline());
+    }
+
+    private TcAiSourceResult<Entry> searchService(String service, String... words) {
+        return logs.searchService(services(service), List.of(words), FROM, NOW, deadline());
+    }
+
+    private static List<String> messages(TcAiSourceResult<Entry> result) {
+        return result.items().stream().map(Entry::message).toList();
+    }
+
     private LokiLogAdapter adapter(Duration requestTimeout) {
         return new LokiLogAdapter(loki.url() + "/", "tc", Duration.ofHours(720), requestTimeout, clock);
     }

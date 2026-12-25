@@ -35,11 +35,17 @@ public final class TcAiTextMasker {
 
     private TcAiTextMasker() {}
 
+    /** 가린 뒤 돌려줄 수 있는 길이까지 줄입니다. */
     public static String mask(String text) {
+        return limited(maskWhole(text));
+    }
+
+    /** 길이를 줄이지 않고 가리기만 합니다. */
+    public static String maskWhole(String text) {
         String masked = REMOVED.matcher(LINE_BREAK.matcher(text).replaceAll("\n")).replaceAll("");
         // 앞 규칙에 걸리지 않던 "이름: }a@b.c" 같은 글은 뒤 규칙이 바꾼 뒤에 걸리므로 바뀌지 않을 때까지 되풀이합니다.
         for (String next = maskOnce(masked); !next.equals(masked); next = maskOnce(masked)) masked = next;
-        return limited(masked);
+        return masked;
     }
 
     private static String limited(String masked) {

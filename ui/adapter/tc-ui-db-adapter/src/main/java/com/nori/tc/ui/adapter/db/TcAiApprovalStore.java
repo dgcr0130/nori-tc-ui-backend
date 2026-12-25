@@ -214,7 +214,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 case MODEL_BOUND -> equipment(resource).version() != null;
                 case LINE_SCOPE -> resource.equals(TcAiPublicTool.ALL) || lineExists(resource);
                 case EQUIPMENT_SCOPE -> resource.equals(TcAiPublicTool.ALL) || equipment(resource).exists();
-                case SERVICE, TRACE, SYMBOL -> true;
+                case SERVICE, TRACE, SYMBOL, FILE -> true;
             };
         }
 
