@@ -161,7 +161,7 @@ class TcAiToolRegistrarTest {
     @Test
     void existingToolsHideTheirReasons() {
         var meta = new AiToolResult.RetentionMeta(List.of(), List.of());
-        assertEquals(List.of("publicProjection"), TcAiToolResults.withoutReasons(new AiToolResult(Status.PARTIAL, List.of(),
+        assertEquals(List.of("sourcePartial"), TcAiToolResults.withoutReasons(new AiToolResult(Status.PARTIAL, List.of(),
                 List.of("gateway", "completeness"), List.of(), meta)).missingFields());
         assertEquals(List.of(), TcAiToolResults.withoutReasons(new AiToolResult(Status.SOURCE_UNAVAILABLE, List.of(),
                 List.of("gateway", "business"), List.of(), meta)).missingFields());

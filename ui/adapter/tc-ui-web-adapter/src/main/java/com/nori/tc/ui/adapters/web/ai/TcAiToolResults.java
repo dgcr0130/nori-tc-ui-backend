@@ -15,6 +15,8 @@ import org.springframework.beans.factory.ObjectProvider;
 /** 도구 처리기가 함께 쓰는 결과 조립입니다. */
 final class TcAiToolResults {
     private static final String APPROVED_TEXT = "승인된 업무 자료";
+    /** 원천에서 일부만 받았음을 알리는 누락 사유입니다. 값을 가린 {@link TcAiToolRegistrar#PROJECTION_REASON}과 구분합니다. */
+    private static final String SOURCE_PARTIAL_REASON = "sourcePartial";
 
     private TcAiToolResults() {}
 
@@ -68,7 +70,7 @@ final class TcAiToolResults {
     /** 원천별 누락 사유를 밖에 알리지 않는 기존 도구의 결과입니다. 일부만 읽었다는 사실은 남깁니다. */
     static AiToolResult withoutReasons(final AiToolResult result) {
         var missing = result.status() == AiToolResult.Status.PARTIAL
-                ? List.of(TcAiToolRegistrar.PROJECTION_REASON) : List.<String>of();
+                ? List.of(SOURCE_PARTIAL_REASON) : List.<String>of();
         return new AiToolResult(result.status(), result.items(), missing, result.warnings(), result.retentionMeta());
     }
 }

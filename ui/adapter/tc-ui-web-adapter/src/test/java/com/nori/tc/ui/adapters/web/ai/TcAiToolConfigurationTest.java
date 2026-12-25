@@ -252,8 +252,23 @@ class TcAiToolConfigurationTest {
         when(port.readEquipment("EQP")).thenReturn(Optional.of(new EquipmentFacts(eqp, null, List.of())));
         var root = envelope(snapshot(Map.of("eqp", "EQP")));
         assertEquals("PARTIAL", root.get("status").asString());
-        assertEquals("publicProjection", root.at("/missingFields/0").asString());
+        assertEquals(List.of("sourcePartial"), JSON.convertValue(root.get("missingFields"), List.class));
         assertEquals("UNKNOWN", root.at("/data/items/0/values/lotStatus").asString());
+    }
+
+    /** 원천이 모르는 것과 권한으로 뺀 것은 다른 사유이므로 둘 다 알립니다. */
+    @Test
+    void unknownLotAndBlockedFieldAreReportedSeparately() {
+        var eqp = new UiEqp(1L, "EQP", 2, null, null, false, null, null, 0, 3, null, null, null, true, null, null, null, null);
+        when(port.readEquipment("EQP")).thenReturn(Optional.of(new EquipmentFacts(eqp,
+                new EqpQueryPort.EqpRuntimeStateView("OFFLINE", "DOWN", null, "STARTED"), List.of())));
+        var tool = new TcAiToolConfiguration(new TcAiReadService(port, mock(TcAiReadPort.RedisReads.class)),
+                new TcAiVisibleApprovals(Set.of("runtimeState.eqpState"), null)).tcAiOperationalSnapshot();
+        var result = tool.handler().handle(call(tool.toolId(), Map.of("eqp", "EQP")));
+        assertEquals(AiToolResult.Status.PARTIAL, result.status());
+        assertEquals(List.of("sourcePartial", "publicProjection"), result.missingFields());
+        assertEquals(Map.of("activeWorks", List.of(), "lotStatus", "UNKNOWN", "runtimeState",
+                Map.of("controlState", "OFFLINE", "desiredState", "STARTED")), result.items().getFirst().values());
     }
 
     @ParameterizedTest

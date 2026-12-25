@@ -42,7 +42,7 @@ class TcAiConnectionToolTest {
         when(port.readConnection("ETC_001")).thenReturn(Optional.of(new EqpRuntimeStateView(null, null, value, null)));
         var result = tool.handler().handle(call(Map.of("eqp", "ETC_001"), Instant.now().plusSeconds(10)));
         assertEquals(AiToolResult.Status.PARTIAL, result.status());
-        assertEquals(List.of("publicProjection"), result.missingFields());
+        assertEquals(List.of("sourcePartial"), result.missingFields());
         var values = result.items().getFirst().values();
         assertEquals("확인 불가", values.get("observationStatus"));
         assertThat(values).doesNotContainKey("controlState");
