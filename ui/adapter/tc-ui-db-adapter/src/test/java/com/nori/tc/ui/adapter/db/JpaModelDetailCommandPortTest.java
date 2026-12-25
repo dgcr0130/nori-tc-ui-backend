@@ -36,6 +36,7 @@ import com.nori.tc.ui.domain.model.UiModelMdf;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -544,6 +545,47 @@ class JpaModelDetailCommandPortTest {
 
         assertTrue(exception.getMessage().contains("존재하지 않는 PLC 그룹"));
         verify(fixture.modelPlcRegisterStore, never()).upsert(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            HOLDING_REGISTER | 10     | 0 | INT16   | -  | -  | -          | -
+            COIL             | 2000   | 0 | BOOL    | -  | -  | -          | -
+            HOLDING_REGISTER | 126    | 0 | INT16   | -  | -  | -          | null: HOLDING_REGISTER 영역의 readCount는 1부터 125까지입니다.
+            TANK             | 10     | 0 | INT16   | -  | -  | -          | null: area 값은 COIL, DISCRETE_INPUT, INPUT_REGISTER, HOLDING_REGISTER 가운데 하나여야 합니다.
+            HOLDING_REGISTER | 10     | 0 | INT     | -  | -  | -          | V: dataType 값은 BOOL, SINT8, USINT8, INT16, UINT16, INT32, UINT32, INT64, UINT64, FLOAT32, FLOAT64, BCD16, BCD32, BCD64, STRING, BYTES 가운데 하나여야 합니다.
+            HOLDING_REGISTER | 10     | 0 | INT16   | -  | -  | MIDDLE     | V: byteOrder 값은 BIG_ENDIAN, LITTLE_ENDIAN 가운데 하나여야 합니다.
+            HOLDING_REGISTER | 10     | 0 | INT16   | -  | -  | big_endian | -
+            COIL             | 10     | 0 | INT16   | -  | -  | -          | V: COIL 영역에서 쓸 수 있는 dataType은 BOOL입니다.
+            COIL             | 10     | 0 | BOOL    | -  | 1  | -          | V: COIL 영역에서는 bitIndex를 비워야 합니다. wordOffset이 비트의 위치입니다.
+            HOLDING_REGISTER | 10     | 9 | FLOAT32 | -  | -  | -          | V: wordOffset 9부터 차지하는 자리가 그룹이 읽는 범위(readCount 10)를 벗어납니다.
+            HOLDING_REGISTER | 10     | 0 | INT32   | 2147483647 | - | -   | V: wordOffset 0부터 차지하는 자리가 그룹이 읽는 범위(readCount 10)를 벗어납니다.
+            HOLDING_REGISTER | 10     | 2147483647 | INT32 | - | - | -     | V: wordOffset 2147483647부터 차지하는 자리가 그룹이 읽는 범위(readCount 10)를 벗어납니다.
+            """)
+    void findPlcProblems_usesTheRulesOfSaving(String area, String readCount, String offset, String type, String length, String bit, String order, String problem) {
+        final var found = new Fixture().port.findPlcProblems(List.of(cells("STATUS", area, "0", readCount, "1000", null, null)),
+                List.of(cells("STATUS", offset, "V", type, length, bit, null, order, null, null, null, null, null)));
+        assertEquals(problem == null ? List.of() : List.of(problem), found.stream().map(one -> one.variableName() + ": " + one.reason()).toList());
+        assertTrue(found.stream().allMatch(one -> one.groupName().equals("STATUS")));
+    }
+
+    @Test
+    void findPlcProblems_namesOverlapsAndBadGroupNames() {
+        final var groups = List.of(cells("STATUS", "HOLDING_REGISTER", "0", "10", "1000", null, null), cells("bad__name", "COIL", "0", "10", "1000", null, null));
+        final var found = new Fixture().port.findPlcProblems(groups, List.of(
+                cells("STATUS", "0", "A", "INT32", null, null, null, null, null, null, null, null, null),
+                cells("STATUS", "1", "B", "INT16", null, null, null, null, null, null, null, null, null),
+                cells("STATUS", "2", "C", "BOOL", null, "0", null, null, null, null, null, null, null),
+                cells("STATUS", "2", "D", "BOOL", null, "1", null, null, null, null, null, null, null),
+                cells("STATUS", "2", "E", "BOOL", null, "1", null, null, null, null, null, null, null),
+                cells("bad__name", "1", "F", "BOOL", null, null, null, null, null, null, null, null, null)));
+        assertEquals(List.of("STATUS/B: wordOffset 1부터 차지하는 자리가 'A'(wordOffset 0)와 겹칩니다.", "STATUS/E: wordOffset 2부터 차지하는 자리가 'D'(wordOffset 2)와 겹칩니다.",
+                        "bad__name/null: 이름은 대문자로 시작하고 대문자, 숫자, 밑줄만 쓸 수 있습니다. 밑줄은 이어 쓰거나 끝에 둘 수 없습니다."),
+                found.stream().map(one -> one.groupName() + "/" + one.variableName() + ": " + one.reason()).toList());
+    }
+
+    private static ModelDetailCommandPort.DetailRowCommand cells(final String... values) {
+        return new ModelDetailCommandPort.DetailRowCommand(null, Arrays.asList(values));
     }
 
     @Test

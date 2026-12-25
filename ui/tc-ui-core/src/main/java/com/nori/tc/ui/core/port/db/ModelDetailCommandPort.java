@@ -23,6 +23,15 @@ public interface ModelDetailCommandPort {
     void saveDetailRows(long modelVersionKey, String detailNode, List<DetailRowCommand> rows);
 
     /**
+     * PLC 그룹과 그 레지스터를 {@link #saveDetailRows}와 같은 규칙으로 확인합니다. 저장하지 않습니다.
+     *
+     * @param groups {@code plc-group} 순서의 row 목록
+     * @param registers {@code plc-register} 순서의 row 목록. 소속 그룹은 모두 {@code groups}에 있어야 합니다.
+     * @return 저장할 수 없는 이유이며, 없으면 빈 목록입니다.
+     */
+    List<PlcProblem> findPlcProblems(List<DetailRowCommand> groups, List<DetailRowCommand> registers);
+
+    /**
      * MDF XML을 저장합니다.
      *
      * <p>업로드 본문은 UTF-8 XML이어야 하며, XML 형식 정합성 검증을 통과해야 합니다.</p>
@@ -51,5 +60,14 @@ public interface ModelDetailCommandPort {
             String id,
             List<String> values
     ) {
+    }
+
+    /**
+     * 저장할 수 없는 PLC 그룹이나 레지스터입니다.
+     *
+     * @param variableName 문제가 있는 레지스터이며, 그룹 자체의 문제이면 null입니다.
+     * @param reason 사용자가 읽을 이유
+     */
+    record PlcProblem(String groupName, String variableName, String reason) {
     }
 }

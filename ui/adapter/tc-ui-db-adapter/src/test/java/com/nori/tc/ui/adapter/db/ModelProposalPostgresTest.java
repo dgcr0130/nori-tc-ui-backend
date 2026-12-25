@@ -9,6 +9,7 @@ import com.nori.tc.ui.core.modelchange.ModelChangePreview.Cell;
 import com.nori.tc.ui.core.modelchange.ModelProposal;
 import com.nori.tc.ui.core.modelchange.ModelProposal.Status;
 import com.nori.tc.ui.core.modelchange.ModelProposalService;
+import com.nori.tc.ui.core.modelchange.NewModel;
 import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.ModelBranchCommandPort;
 import com.nori.tc.ui.core.port.db.ModelBranchCommandPort.CheckinBranchEditVersionCommand;
@@ -20,6 +21,7 @@ import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
 import com.nori.tc.ui.core.port.db.ModelFlowCommandPort;
 import com.nori.tc.ui.core.port.db.ModelProposalPort;
 import com.nori.tc.ui.core.port.db.ModelRootCommandPort;
+import com.nori.tc.ui.core.port.db.ModelRootCommandPort.CreateRootModelCommand;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Boundary;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.QueryUse;
@@ -29,6 +31,7 @@ import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.domain.auth.UiUserAccount;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
+import com.nori.tc.ui.domain.common.model.UiProtocolType;
 import jakarta.persistence.EntityManager;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -136,9 +139,9 @@ class ModelProposalPostgresTest {
         }
 
         @Bean ModelProposalService service(ModelProposalPort proposals, ModelCrudPort models, ModelDetailQueryPort details,
-                                           ModelDetailCommandPort commands, ModelFlowCommandPort flows, ModelBranchCommandPort branches,
-                                           EqpQueryPort equipment, UserPort users) {
-            return new ModelProposalService(proposals, models, details, commands, flows, branches, equipment, users);
+                                           ModelDetailCommandPort commands, ModelFlowCommandPort flows, ModelRootCommandPort roots,
+                                           ModelBranchCommandPort branches, EqpQueryPort equipment, UserPort users) {
+            return new ModelProposalService(proposals, models, details, commands, flows, roots, branches, equipment, users);
         }
     }
 
@@ -644,7 +647,7 @@ class ModelProposalPostgresTest {
         // 체크아웃은 Flow와 DCOP 항목을 최신 키부터 복제합니다.
         assertEquals(Set.of("WORK_IN|S6F11|E1|T|{\"and\":[]}|OK|" + INDEX, "WORK_OUT|S6F11|-|-|-|ACT|-", "NEW|MES_A|-|-|-|BOOM|-"), Set.copyOf(flows(edit)));
         assertEquals(List.of("D9|WORK_IN"), links(edit));
-        assertEquals(Set.of("TEMP|E1|1001|LAST|x*2|1", "PRESS|-|-|-|-|2", "D9|-|-|-|-|-"), Set.copyOf(items(edit)));
+        assertEquals(Set.of("TEMP|E1|1001|LAST|x*2|1", "PRESS|-|-|-|-|2", "D9|-|-|LAST|-|-"), Set.copyOf(items(edit)));
         assertFalse(mdf(edit).contains("PING_EQP"));
         assertEquals(MDF, mdf(source));
     }
@@ -685,6 +688,309 @@ class ModelProposalPostgresTest {
             other.rollback();
         }
         assertEquals(Status.APPLIED, applying.get(20, TimeUnit.SECONDS).status());
+    }
+
+    @Test
+    void changingAGroupKeepsItsRegistersAndTheirKeys() {
+        long edit = version("EDIT", "PLC", "kim");
+        plcModel(edit);
+        var before = registers(edit);
+        service.apply(propose("[" + change("SET", "plc-group", "STATUS", "{\"pollPeriodMs\":\"500\",\"readCount\":\"20\"}") + "]").id(), KIM, "kim");
+        assertEquals(List.of("STATUS|HOLDING_REGISTER|100|20|500", "ALARM|COIL|0|8|1000"), groups(edit));
+        assertEquals(before, registers(edit));
+    }
+
+    @Test
+    void groupAndItsRegistersAreAddedTogether() {
+        long edit = version("EDIT", "PLC", "kim");
+        plcModel(edit);
+        var proposal = propose("[" + change("ADD", "plc-register", "MODE", "TEMP_DATA", null, "{\"workflowName\":\"STATUS\",\"type\":null,\"name\":\"SPEED\"}", "{\"wordOffset\":\"4\"}") + ","
+                + change("ADD", "plc-group", "TEMP_DATA", null, null, "{\"workflowName\":null,\"type\":null,\"name\":\"STATUS\"}", "{\"startAddress\":\"300\"}") + ","
+                + change("ADD", "plc-register", "RUN", "TEMP_DATA", null, null, "{\"wordOffset\":\"0\",\"dataType\":\"bool\",\"bitIndex\":\"3\"}") + "]");
+        assertEquals(List.of("새 plc-group 'TEMP_DATA'은(는) 'STATUS' 그룹의 설정만 본뜹니다. 그 그룹의 레지스터는 따라오지 않습니다."), proposal.warnings());
+        service.apply(proposal.id(), KIM, "kim");
+        assertEquals("TEMP_DATA|HOLDING_REGISTER|300|10|1000", groups(edit).getLast());
+        assertEquals(List.of("STATUS|SPEED|0|FLOAT32|-|BIG_ENDIAN|0.1", "STATUS|READY|2|BOOL|0|-|-", "STATUS|ERROR|2|BOOL|1|-|-", "ALARM|DOOR|7|BOOL|-|-|-",
+                "TEMP_DATA|MODE|4|FLOAT32|-|BIG_ENDIAN|0.1", "TEMP_DATA|RUN|0|BOOL|3|-|-"), registerValues(edit));
+    }
+
+    @Test
+    void removingAGroupNamesAndRemovesItsRegisters() {
+        long edit = version("EDIT", "PLC", "kim");
+        plcModel(edit);
+        var proposal = propose("[" + remove("plc-group", "STATUS") + "," + change("REMOVE", "plc-register", "READY", "STATUS", null, null, "{}") + "]");
+        assertEquals(List.of("지우려는 plc-group 'STATUS'의 레지스터 2개도 함께 지워집니다: SPEED, ERROR."), proposal.warnings());
+        service.apply(proposal.id(), KIM, "kim");
+        assertEquals(List.of("ALARM|COIL|0|8|1000"), groups(edit));
+        assertEquals(List.of("ALARM|DOOR|7|BOOL|-|-|-"), registerValues(edit));
+    }
+
+    @Test
+    void registersThatDoNotFitAreRejectedBeforeSaving() {
+        long edit = version("EDIT", "PLC", "kim");
+        plcModel(edit);
+        var answer = service.propose("job", KIM, model, "[" + change("ADD", "plc-register", "LOAD", "STATUS", null, null, "{\"wordOffset\":\"1\",\"dataType\":\"INT16\"}") + ","
+                + change("ADD", "plc-register", "FAR", "STATUS", null, null, "{\"wordOffset\":\"9\",\"dataType\":\"INT32\"}") + ","
+                + change("SET", "plc-group", "ALARM", "{\"readCount\":\"7\"}") + "]").orElseThrow();
+        assertNull(answer.proposal());
+        assertEquals(List.of("plc-register 'STATUS / FAR': wordOffset 9부터 차지하는 자리가 그룹이 읽는 범위(readCount 10)를 벗어납니다.",
+                "plc-register 'STATUS / LOAD': wordOffset 1부터 차지하는 자리가 'SPEED'(wordOffset 0)와 겹칩니다.",
+                "plc-register 'ALARM / DOOR': wordOffset 7부터 차지하는 자리가 그룹이 읽는 범위(readCount 7)를 벗어납니다."), answer.problems());
+        assertEquals(4, registers(edit).size());
+    }
+
+    @Test
+    void newRootStartsWithTheDefaultMdfAndItsBranchTakesTheChanges() {
+        var proposal = proposeNew(spec("SOCKET", "시험 제조사", null, null, null, "[" + add("model-parameter", "A", "1") + ","
+                + change("ADD", "mdf", "M1", "{\"target\":\"EQP\",\"template\":\"PING\"}") + "]"));
+        String branch = model + "_T01_kim";
+        assertEquals(new NewModel(model, true, "T01", "시험 제조사", null, null), proposal.newModel());
+        assertEquals(Arrays.asList(ModelProposal.NEW_MODEL, branch, null, null, null), Arrays.asList(proposal.kind(), proposal.modelName(), proposal.baseVersionKey(),
+                proposal.baseVersion(), proposal.baseDigest()));
+        assertEquals(List.of("새 루트 '" + model + "'에는 내용이 빈 운영(OPERATE) 버전이 생기고, 운영 설비의 모델 선택 목록에 이 루트가 나옵니다."), proposal.warnings());
+        assertEquals(proposal, service.find(proposal.id(), KIM));
+        assertEquals(List.of(), made());
+
+        var applied = service.apply(proposal.id(), KIM, "kim");
+        long edit = applied.appliedVersionKey();
+        assertEquals(List.of(model + "|-|OPERATE|시험 제조사|SOCKET|dated", branch + "|" + model + "|DEVELOP|시험 제조사|SOCKET|dated",
+                branch + "|" + model + "|DEVELOP|시험 제조사|SOCKET|EDIT"), made());
+        assertEquals(List.of(branch), rows("SELECT model_name FROM tc_model JOIN tc_model_version USING (model_key) WHERE model_version_key = ? AND model_version = 'EDIT'", edit));
+        assertEquals(List.of("A=1"), parameters(edit));
+        assertTrue(mdf(edit).contains("DEFAULT_MES_MESSAGE") && mdf(edit).contains("<message name=\"M1\" target=\"EQP\""), mdf(edit));
+        long root = saved(model);
+        assertEquals(ModelRootCommandPort.DEFAULT_MDF_XML, mdf(root));
+        assertEquals(ModelRootCommandPort.DEFAULT_MDF_XML, mdf(saved(branch)));
+        assertEquals(List.of(), parameters(root));
+
+        // 두 번 눌러도 한 번만 만들고 같은 기록을 돌려줍니다.
+        assertEquals(applied, service.apply(proposal.id(), KIM, "kim"));
+        assertEquals(3, made().size());
+    }
+
+    @Test
+    void newBranchCopiesTheLatestSavedVersionOfItsRootAndTakesTheNextSuffix() {
+        long root = version("26.07.09.0000", "SECS", "lee");
+        jdbc.update("UPDATE tc_model SET parent_model = NULL, maker = '루트 제조사' WHERE model_name = ?", model);
+        secsModel(root);
+        var first = proposeNew(spec(null, null, null, null, null, "[]"));
+        assertEquals(new NewModel(model, false, "T01", null, model, "26.07.09.0000"), first.newModel());
+        assertEquals(List.of(), first.warnings());
+        long edit = service.apply(first.id(), KIM, "kim").appliedVersionKey();
+        String branch = model + "_T01_kim";
+        assertEquals(first.baseDigest(), digestOf(branch));
+        assertEquals(List.of("TEMP|WORK_IN"), links(edit));
+        assertEquals(MDF, mdf(edit));
+        assertEquals(List.of("루트 제조사"), rows("SELECT maker FROM tc_model WHERE model_name = ?", branch));
+
+        assertEquals(model + "_T02_kim", proposeNew("next", spec("SECS", null, null, null, null, "[]")).modelName());
+        assertEquals(List.of("'" + branch + "' 모델이 이미 있습니다. 다른 suffix를 적어 주세요."), refused(model, spec(null, null, "T01", null, null, "[]")));
+        assertEquals(List.of("'" + branch + "'은(는) 브랜치입니다. 브랜치 아래에는 만들 수 없습니다. 루트 이름으로 요청해 주세요."),
+                refused(branch, spec(null, null, null, null, null, "[]")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SOCKET, true", "SOCKET, false", "PLC, true", "SECS, false"})
+    void anotherRootsModelIsCopiedInFull(String protocol, boolean createsRoot) {
+        String sourceName = "원본 " + UUID.randomUUID();
+        long source = version(sourceName, "26.07.09.0000", protocol, "lee");
+        everyKind(source);
+        jdbc.update("UPDATE tc_model SET maker = '원본 제조사' WHERE model_name = ?", sourceName);
+        parameters(source, "API_TOKEN", "시험값", "password", "");
+        if (!createsRoot) root(model, protocol);
+        var proposal = proposeNew(spec(null, null, "NEW", sourceName, null, "[]"));
+        assertEquals(new NewModel(model, createsRoot, "NEW", null, sourceName, "26.07.09.0000"), proposal.newModel());
+        assertEquals(protocol, proposal.commInterface().name());
+        assertEquals("본뜨는 모델의 비밀 파라미터 값도 새 모델에 함께 복사됩니다: API_TOKEN.", proposal.warnings().getLast());
+        assertEquals(createsRoot ? 2 : 1, proposal.warnings().size());
+
+        long edit = service.apply(proposal.id(), KIM, "kim").appliedVersionKey();
+        String branch = model + "_NEW_kim";
+        assertEquals(proposal.baseDigest(), digestOf(branch));
+        assertEquals(List.of("ITEM|WORK"), links(edit));
+        assertEquals(1, registers(edit).size());
+        assertEquals(createsRoot ? List.of() : List.of("루트 제조사"), rows("SELECT maker FROM tc_model WHERE maker IS NOT NULL AND model_name = ?", branch));
+        // 새 루트에는 본뜬 내용이 들어가지 않습니다.
+        assertEquals(List.of(), parameters(saved(model)));
+        assertEquals(List.of("P1=1", "P2=2", "API_TOKEN=시험값", "password="), parameters(source));
+    }
+
+    @Test
+    void equipmentNamesTheModelToCopyOnlyWithItsPermission() {
+        String sourceName = "원본 " + UUID.randomUUID();
+        String equipment = equipment(version(sourceName, "26.07.09.0000", "SOCKET", "lee"));
+        String copy = spec(null, null, null, equipment, null, "[]");
+        assertEquals(sourceName, proposeNew(copy).newModel().copyFrom());
+        String hidden = "본뜰 모델 '" + equipment + "'을(를) 찾을 수 없습니다. 설비 ID라면 설비 조회 권한이 있어야 합니다.";
+        assertEquals(List.of(hidden), service.proposeNew("denied", KIM, model, copy, false).problems());
+        // 권한이 없으면 있는 설비와 없는 설비의 답이 같습니다.
+        String missing = "E" + UUID.randomUUID();
+        String unknown = spec(null, null, null, missing, null, "[]");
+        assertEquals(List.of(hidden.replace(equipment, missing)), service.proposeNew("denied", KIM, model, unknown, false).problems());
+        assertEquals(List.of("본뜰 모델 '" + missing + "'을(를) 찾을 수 없습니다."), refused(model, unknown));
+    }
+
+    @Test
+    void versionToCopyIsChosenByNameAndOtherPeoplesEditIsRefused() {
+        String sourceName = "원본 " + UUID.randomUUID();
+        long source = version(sourceName, "26.07.09.0000", "SOCKET", "lee");
+        parameters(source, "A", "1");
+        long edit = checkout(source, "lee");
+        // 버전을 적지 않으면 편집본이 있어도 저장한 버전을 본뜹니다.
+        assertEquals("26.07.09.0000", proposeNew(spec(null, null, null, sourceName, null, "[]")).newModel().copyVersion());
+        assertEquals(List.of("lee님이 편집 중인 버전은 본뜰 수 없습니다. 저장한 버전을 골라 주세요."), refused(model, spec(null, null, null, sourceName, "EDIT", "[]")));
+        assertEquals(List.of("본뜰 모델 '" + sourceName + "'에 '26.07.10.0000' 버전이 없습니다."), refused(model, spec(null, null, null, sourceName, "26.07.10.0000", "[]")));
+        jdbc.update("UPDATE tc_model_version SET updated_by = 'kim' WHERE model_version_key = ?", edit);
+        jdbc.update("UPDATE tc_model_param SET param_value = '9' WHERE model_version_key = ?", edit);
+        var mine = proposeNew("mine", spec("SOCKET", null, null, sourceName, "EDIT", "[]"));
+        assertEquals(List.of("A=9"), parameters(service.apply(mine.id(), KIM, "kim").appliedVersionKey()));
+    }
+
+    @Test
+    void failureWhileSavingTheChangesLeavesNoModelBehind() {
+        var proposal = proposeNew(spec("SOCKET", null, null, null, null, "[" + add("mes-message", "BOOM_NEW", null) + "]"));
+        jdbc.execute("ALTER TABLE tc_model_mes_message ADD CONSTRAINT ck_test_boom CHECK (mes_msg_name <> 'BOOM_NEW')");
+        try {
+            assertThrows(RuntimeException.class, () -> service.apply(proposal.id(), KIM, "kim"));
+        } finally {
+            jdbc.execute("ALTER TABLE tc_model_mes_message DROP CONSTRAINT ck_test_boom");
+        }
+        assertEquals(List.of(), names());
+        assertEquals(proposal, service.find(proposal.id(), KIM));
+        assertEquals(Status.APPLIED, service.apply(proposal.id(), KIM, "kim").status());
+    }
+
+    @Test
+    void nameTakenOrSourceChangedAfterTheProposalMakesItStale() {
+        var rootTaken = proposeNew(spec("SOCKET", null, null, null, null, "[]"));
+        root(model, "SOCKET");
+        assertStale(rootTaken);
+        assertEquals(List.of(model), names());
+
+        var branchTaken = proposeNew("branch", spec(null, null, null, null, null, "[]"));
+        service.apply(proposeNew("first", spec(null, null, null, null, null, "[]")).id(), KIM, "kim");
+        assertStale(branchTaken);
+        assertEquals(3, made().size());
+
+        String sourceName = "원본 " + UUID.randomUUID();
+        long source = version(sourceName, "26.07.09.0000", "SOCKET", "lee");
+        var sourceChanged = proposeNew("source", spec(null, null, "S", sourceName, null, "[]"));
+        parameters(source, "A", "1");
+        assertStale(sourceChanged);
+        var rootGone = proposeNew("root", spec(null, null, "G", sourceName, null, "[]"));
+        models.deleteModel(jdbc.queryForObject("SELECT model_key FROM tc_model WHERE model_name = ?", Long.class, model));
+        assertStale(rootGone);
+        assertEquals(List.of(), names());
+    }
+
+    /** 브랜치 이름만 이미 있으면 먼저 차지한 루트도 남기지 않습니다. */
+    @Test
+    void rootIsNotLeftWhenOnlyTheBranchNameIsTaken() {
+        var proposal = proposeNew(spec("SOCKET", null, null, null, null, "[]"));
+        root(model + "_T01_kim", "SOCKET");
+        assertStale(proposal);
+        assertEquals(List.of(model + "_T01_kim"), names());
+    }
+
+    @Test
+    void ofTwoNewModelsWithTheSameNameOnlyOneIsMade() throws Exception {
+        for (int round = 0; round < 5; round++) {
+            String name = "동시 " + UUID.randomUUID();
+            var first = service.proposeNew("a", KIM, name, spec("SOCKET", null, null, null, null, "[" + add("model-parameter", "A", "1") + "]"), true).proposal();
+            var second = service.proposeNew("b", LEE, name, spec("SOCKET", null, null, null, null, "[" + add("model-parameter", "A", "2") + "]"), true).proposal();
+            var results = together(() -> service.apply(first.id(), KIM, "kim"), () -> service.apply(second.id(), LEE, "lee"));
+            var failures = Arrays.asList(failure(results.get(0)), failure(results.get(1)));
+            int winner = failures.indexOf(null);
+            assertTrue(winner >= 0, () -> "둘 다 실패: " + failures);
+            assertInstanceOf(UiConflictException.class, failures.get(1 - winner));
+            assertEquals(Status.STALE, (winner == 0 ? service.find(second.id(), LEE) : service.find(first.id(), KIM)).status());
+            assertEquals(List.of("A=" + (winner + 1)), parameters(results.get(winner).get().appliedVersionKey()));
+            assertEquals(2, count("SELECT count(*) FROM tc_model WHERE starts_with(model_name, ?)", name));
+        }
+    }
+
+    @Test
+    void sameNewModelRequestGivesOneProposalEvenAfterApplying() {
+        String spec = spec("SOCKET", null, null, null, null, "[]");
+        var proposal = proposeNew(spec);
+        assertEquals(proposal, proposeNew(" " + spec));
+        var applied = service.apply(proposal.id(), KIM, "kim");
+        assertEquals(applied, proposeNew(spec));
+        assertNotEquals(proposal.id(), proposeNew("other", spec).id());
+    }
+
+    private void assertStale(ModelProposal proposal) {
+        assertTrue(assertThrows(UiConflictException.class, () -> service.apply(proposal.id(), KIM, "kim")).getMessage().contains("같은 이름의 모델이 생겼거나"));
+        assertEquals(Status.STALE, service.find(proposal.id(), KIM).status());
+    }
+
+    private ModelProposal proposeNew(String spec) { return proposeNew("job", spec); }
+
+    private ModelProposal proposeNew(String job, String spec) {
+        var answer = service.proposeNew(job, KIM, model, spec, true);
+        assertEquals(List.of(), answer.problems());
+        return answer.proposal();
+    }
+
+    private List<String> refused(String name, String spec) {
+        var answer = service.proposeNew("refused", KIM, name, spec, true);
+        assertNull(answer.proposal());
+        return answer.problems();
+    }
+
+    private static String spec(String protocol, String maker, String suffix, String copyFrom, String copyVersion, String changes) {
+        return "{\"commInterface\":" + quoted(protocol) + ",\"maker\":" + quoted(maker) + ",\"suffix\":" + quoted(suffix) + ",\"copyFrom\":" + quoted(copyFrom)
+                + ",\"copyVersion\":" + quoted(copyVersion) + ",\"changes\":" + changes + "}";
+    }
+
+    private void root(String name, String protocol) {
+        models.createRootModel(new CreateRootModelCommand(name, UiProtocolType.valueOf(protocol), "루트 제조사", "lee"));
+    }
+
+    private long saved(String name) {
+        return jdbc.queryForObject("SELECT max(model_version_key) FROM tc_model_version JOIN tc_model USING (model_key) WHERE model_name = ? AND model_version <> 'EDIT'", Long.class, name);
+    }
+
+    private String digestOf(String name) {
+        return service.propose(UUID.randomUUID().toString(), KIM, name, "[" + add("model-parameter", "지문", "1") + "]").orElseThrow().proposal().baseDigest();
+    }
+
+    /** 버전이 없는 모델까지 이 시험의 이름으로 남은 모델입니다. */
+    private List<String> names() { return rows("SELECT model_name FROM tc_model WHERE starts_with(model_name, ?) ORDER BY 1", model); }
+
+    /** 이 시험의 이름으로 만든 모델의 버전입니다. 날짜로 만든 버전 이름은 dated로 적습니다. */
+    private List<String> made() {
+        return rows("SELECT concat_ws('|', model_name, coalesce(parent_model, '-'), status, coalesce(maker, '-'), comm_interface, "
+                + "CASE WHEN model_version = 'EDIT' THEN 'EDIT' WHEN model_version LIKE '__.__.__.0000' THEN 'dated' END) FROM tc_model JOIN tc_model_version USING (model_key) "
+                + "WHERE starts_with(model_name, ?) ORDER BY model_version_key", model);
+    }
+
+    /** 레지스터 영역 그룹 하나와 비트 영역 그룹 하나입니다. */
+    private void plcModel(long version) {
+        long status = group(version, "STATUS", "HOLDING_REGISTER", 100, 10);
+        long alarm = group(version, "ALARM", "COIL", 0, 8);
+        jdbc.update("INSERT INTO tc_model_plc_register (group_key, word_offset, variable_name, data_type, byte_order, scale) VALUES (?, 0, 'SPEED', 'FLOAT32', 'BIG_ENDIAN', 0.1)", status);
+        jdbc.update("INSERT INTO tc_model_plc_register (group_key, word_offset, variable_name, data_type, bit_index) VALUES (?, 2, 'READY', 'BOOL', 0), (?, 2, 'ERROR', 'BOOL', 1)", status, status);
+        jdbc.update("INSERT INTO tc_model_plc_register (group_key, word_offset, variable_name, data_type) VALUES (?, 7, 'DOOR', 'BOOL')", alarm);
+    }
+
+    private long group(long version, String name, String area, int start, int count) {
+        return jdbc.queryForObject("INSERT INTO tc_model_plc_group (model_version_key, message_name, area, start_address, read_count, poll_period_ms) VALUES (?, ?, ?, ?, ?, 1000) "
+                + "RETURNING group_key", Long.class, version, name, area, start, count);
+    }
+
+    private List<String> groups(long version) {
+        return rows("SELECT concat_ws('|', message_name, area, start_address, read_count, poll_period_ms) FROM tc_model_plc_group WHERE model_version_key = ? ORDER BY group_key", version);
+    }
+
+    /** 키까지 담은 레지스터입니다. */
+    private List<String> registers(long version) {
+        return rows("SELECT r::text FROM tc_model_plc_register r JOIN tc_model_plc_group USING (group_key) WHERE model_version_key = ? ORDER BY register_key", version);
+    }
+
+    private List<String> registerValues(long version) {
+        return rows("SELECT concat_ws('|', message_name, variable_name, word_offset, data_type, coalesce(bit_index::text, '-'), coalesce(byte_order, '-'), coalesce(scale::text, '-')) "
+                + "FROM tc_model_plc_register JOIN tc_model_plc_group USING (group_key) WHERE model_version_key = ? ORDER BY group_key, register_key", version);
     }
 
     private static final String INDEX = "{\"mdfTemplateName\":\"LOAD_MES\",\"fields\":{}}";

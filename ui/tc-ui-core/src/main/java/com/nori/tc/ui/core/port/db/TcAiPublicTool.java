@@ -136,6 +136,9 @@ public enum TcAiPublicTool {
                     "plcGroup.description", "plcRegister.description", "row.description", "row.value"), null, "MODEL_READ", "MODEL_WRITE"),
     MODEL_PROPOSE_CHANGE("tc.model.proposeChange", ResourceKind.MODEL_NAME, "model:string,changes:string",
             "changeCount:integer,expiresAt:instant,problems:strings,proposalId:string,status:string,warnings:strings",
+            Set.of(), null, "MODEL_READ", "MODEL_WRITE"),
+    MODEL_PROPOSE_NEW("tc.model.proposeNew", ResourceKind.NEW_MODEL_NAME, "model:string,spec:string",
+            "changeCount:integer,expiresAt:instant,modelName:string,problems:strings,proposalId:string,status:string,warnings:strings",
             Set.of(), null, "MODEL_READ", "MODEL_WRITE");
 
     /** 전체 범위를 뜻하는 자원 값입니다. 대소문자까지 같아야 합니다. */
@@ -150,7 +153,7 @@ public enum TcAiPublicTool {
      * 형식과 허용 목록은 여기서만 정하고, 저장소에 있는 값인지는 판정 저장소가 확인합니다.
      */
     public enum ResourceKind {
-        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE, MODEL_NAME;
+        ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE, MODEL_NAME, NEW_MODEL_NAME;
 
         private static final int MAX_NAME_LENGTH = 64;
         private static final int MAX_MODEL_NAME_LENGTH = 256;
@@ -164,7 +167,7 @@ public enum TcAiPublicTool {
                 case TRACE -> TRACE_ID.matcher(resource).matches();
                 case SYMBOL -> SYMBOL_NAME.matcher(resource).matches();
                 case FILE -> FileTarget.parse(resource) != null;
-                case MODEL_NAME -> !resource.isBlank() && resource.strip().equals(resource)
+                case MODEL_NAME, NEW_MODEL_NAME -> !resource.isBlank() && resource.strip().equals(resource)
                         && resource.codePointCount(0, resource.length()) <= MAX_MODEL_NAME_LENGTH
                         && resource.codePoints().noneMatch(Character::isISOControl);
                 case ACTOR -> !resource.isBlank();

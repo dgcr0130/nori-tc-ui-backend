@@ -62,6 +62,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -512,35 +513,21 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
                         "존재하지 않는 PLC 그룹입니다: " + groupMessageName + ". 먼저 PLC Group 을 저장해 주세요.");
             }
 
-            final int wordOffset = parseRequiredInteger(requiredCell(row, 1, "wordOffset"), "wordOffset");
-            final String variableName = requiredCell(row, 2, "variableName");
-            final PlcDataType dataType = parseRequiredEnum(
-                    requiredCell(row, 3, "dataType"), PlcDataType.class, "dataType");
-            final Integer length = parseOptionalInteger(optionalCell(row, 4), "length");
-            final Integer bitIndex = parseOptionalInteger(optionalCell(row, 5), "bitIndex");
-            final Integer byteIndex = parseOptionalInteger(optionalCell(row, 6), "byteIndex");
-            final String orderContext = "modelVersionKey=" + modelVersionKey + ", " + rowNumber
-                    + "행, group=" + groupMessageName + ", variableName=" + variableName;
-            final String byteOrder = PlcRegisterOrder.normalizeOptional(cell(row, 7), orderContext + ", byteOrder(8열)");
-            final String wordOrder = PlcRegisterOrder.normalizeOptional(cell(row, 8), orderContext + ", wordOrder(9열)");
-            final Double scale = parseOptionalDouble(optionalCell(row, 9), "scale");
-            final Boolean bcdSigned = parseOptionalBoolean(optionalCell(row, 10), "bcdSigned");
-            final String charEncoding = optionalCell(row, 11);
-            final String description = optionalCell(row, 12);
+            final TcModelPlcRegister register = plcRegister(row, group.groupKey(), "modelVersionKey=" + modelVersionKey + ", "
+                    + rowNumber + "행, group=" + groupMessageName + ", ");
 
             try {
-                PlcAreaDataTypeValidator.validate(group.area(), dataType, bitIndex);
+                PlcAreaDataTypeValidator.validate(group.area(), register.dataType(), register.bitIndex());
             } catch (IllegalArgumentException e) {
                 throw new UiBadRequestException("PLC register area/data_type 검증 실패: " + e.getMessage(), e);
             }
 
             registersByGroupKey.computeIfAbsent(group.groupKey(), key -> new ArrayList<>())
-                    .add(new TcModelPlcRegister(
-                            0L, group.groupKey(), wordOffset, variableName, dataType, length, bitIndex,
-                            byteIndex, byteOrder, wordOrder, scale, bcdSigned, charEncoding, description, null));
+                    .add(register);
             upserts.add(new UpsertTcModelPlcRegister(
-                    null, group.groupKey(), wordOffset, variableName, dataType, length, bitIndex,
-                    byteIndex, byteOrder, wordOrder, scale, bcdSigned, charEncoding, description));
+                    null, group.groupKey(), register.wordOffset(), register.variableName(), register.dataType(), register.length(),
+                    register.bitIndex(), register.byteIndex(), register.byteOrder(), register.wordOrder(), register.scale(),
+                    register.bcdSigned(), register.charEncoding(), register.description()));
         }
 
         for (final Map.Entry<Long, List<TcModelPlcRegister>> entry : registersByGroupKey.entrySet()) {
@@ -554,6 +541,140 @@ public class JpaModelDetailCommandPort implements ModelDetailCommandPort {
 
         groups.forEach(group -> modelPlcRegisterStore.deleteAllByGroupKey(group.groupKey()));
         upserts.forEach(modelPlcRegisterStore::upsert);
+    }
+
+    /**
+     * plc-register row 하나를 저장할 값으로 읽습니다.
+     *
+     * @param context 순서 코드가 틀렸을 때 이유에 넣는 위치
+     */
+    private static TcModelPlcRegister plcRegister(final DetailRowCommand row, final long groupKey, final String context) {
+        final int wordOffset = parseRequiredInteger(requiredCell(row, 1, "wordOffset"), "wordOffset");
+        final String variableName = requiredCell(row, 2, "variableName");
+        final PlcDataType dataType = parseRequiredEnum(
+                requiredCell(row, 3, "dataType"), PlcDataType.class, "dataType");
+        final Integer length = parseOptionalInteger(optionalCell(row, 4), "length");
+        final Integer bitIndex = parseOptionalInteger(optionalCell(row, 5), "bitIndex");
+        final Integer byteIndex = parseOptionalInteger(optionalCell(row, 6), "byteIndex");
+        final String orderContext = context + "variableName=" + variableName;
+        final String byteOrder = PlcRegisterOrder.normalizeOptional(cell(row, 7), orderContext + ", byteOrder(8열)");
+        final String wordOrder = PlcRegisterOrder.normalizeOptional(cell(row, 8), orderContext + ", wordOrder(9열)");
+        final Double scale = parseOptionalDouble(optionalCell(row, 9), "scale");
+        final Boolean bcdSigned = parseOptionalBoolean(optionalCell(row, 10), "bcdSigned");
+        return new TcModelPlcRegister(0L, groupKey, wordOffset, variableName, dataType, length, bitIndex, byteIndex,
+                byteOrder, wordOrder, scale, bcdSigned, optionalCell(row, 11), optionalCell(row, 12), null);
+    }
+
+    @Override
+    public List<PlcProblem> findPlcProblems(final List<DetailRowCommand> groups, final List<DetailRowCommand> registers) {
+        final Map<String, List<DetailRowCommand>> registersByGroup = registers.stream()
+                .collect(Collectors.groupingBy(row -> requiredCell(row, 0, "group")));
+        final List<PlcProblem> problems = new ArrayList<>();
+        for (final DetailRowCommand row : groups) {
+            final String name = requiredCell(row, 0, "messageName");
+            if (!PLC_GROUP_MESSAGE_NAME_PATTERN.matcher(name).matches()) {
+                problems.add(new PlcProblem(name, null,
+                        "이름은 대문자로 시작하고 대문자, 숫자, 밑줄만 쓸 수 있습니다. 밑줄은 이어 쓰거나 끝에 둘 수 없습니다."));
+            }
+            final PlcArea area = findEnum(cell(row, 1), PlcArea.class);
+            if (area == null) {
+                problems.add(new PlcProblem(name, null, "area 값은 " + codes(PlcArea.values()) + " 가운데 하나여야 합니다."));
+                continue;
+            }
+            final int readCount = parseRequiredInteger(requiredCell(row, 3, "readCount"), "readCount");
+            if (!fits(area, readCount, List.of())) {
+                problems.add(new PlcProblem(name, null, area + " 영역의 readCount는 1부터 " + area.maxReadCount() + "까지입니다."));
+                continue;
+            }
+            problems.addAll(findRegisterProblems(name, area, readCount, registersByGroup.getOrDefault(name, List.of())));
+        }
+        return problems;
+    }
+
+    /** 한 그룹의 레지스터마다 첫 번째 이유 하나를 찾습니다. */
+    private static List<PlcProblem> findRegisterProblems(
+            final String groupName, final PlcArea area, final int readCount, final List<DetailRowCommand> rows) {
+        final List<PlcProblem> problems = new ArrayList<>();
+        final List<TcModelPlcRegister> placed = new ArrayList<>();
+        for (final DetailRowCommand row : rows) {
+            String reason = registerCodeProblem(row);
+            if (reason == null) {
+                final TcModelPlcRegister register = plcRegister(row, 0L, "");
+                reason = registerProblem(area, readCount, register);
+                if (reason == null) {
+                    placed.add(register);
+                }
+            }
+            if (reason != null) {
+                problems.add(new PlcProblem(groupName, requiredCell(row, 2, "variableName"), reason));
+            }
+        }
+        if (fits(area, readCount, placed)) {
+            return problems;
+        }
+        for (int index = 1; index < placed.size(); index++) {
+            final TcModelPlcRegister register = placed.get(index);
+            placed.subList(0, index).stream().filter(other -> !fits(area, readCount, List.of(other, register))).findFirst()
+                    .ifPresent(other -> problems.add(new PlcProblem(groupName, register.variableName(),
+                            "wordOffset " + register.wordOffset() + "부터 차지하는 자리가 '" + other.variableName() + "'(wordOffset "
+                                    + other.wordOffset() + ")와 겹칩니다.")));
+        }
+        return problems;
+    }
+
+    private static String registerCodeProblem(final DetailRowCommand row) {
+        if (findEnum(cell(row, 3), PlcDataType.class) == null) {
+            return "dataType 값은 " + codes(PlcDataType.values()) + " 가운데 하나여야 합니다.";
+        }
+        if (optionalCell(row, 7) != null && findEnum(cell(row, 7), PlcRegisterOrder.class) == null) {
+            return "byteOrder 값은 " + codes(PlcRegisterOrder.values()) + " 가운데 하나여야 합니다.";
+        }
+        if (optionalCell(row, 8) != null && findEnum(cell(row, 8), PlcRegisterOrder.class) == null) {
+            return "wordOrder 값은 " + codes(PlcRegisterOrder.values()) + " 가운데 하나여야 합니다.";
+        }
+        return null;
+    }
+
+    private static String registerProblem(final PlcArea area, final int readCount, final TcModelPlcRegister register) {
+        if (!typeAllowed(area, register.dataType(), register.bitIndex())) {
+            return typeAllowed(area, register.dataType(), null)
+                    ? area + " 영역에서는 bitIndex를 비워야 합니다. wordOffset이 비트의 위치입니다."
+                    : area + " 영역에서 쓸 수 있는 dataType은 " + Arrays.stream(PlcDataType.values())
+                            .filter(type -> typeAllowed(area, type, null)).map(Enum::name).collect(Collectors.joining(", ")) + "입니다.";
+        }
+        // 아주 큰 수는 검증기 안에서 자리를 더할 때 int를 넘으므로 먼저 거릅니다.
+        final boolean tooLarge = register.wordOffset() >= readCount || register.length() != null && register.length() > readCount;
+        return tooLarge || !fits(area, readCount, List.of(register))
+                ? "wordOffset " + register.wordOffset() + "부터 차지하는 자리가 그룹이 읽는 범위(readCount " + readCount + ")를 벗어납니다."
+                : null;
+    }
+
+    private static boolean typeAllowed(final PlcArea area, final PlcDataType type, final Integer bitIndex) {
+        try {
+            PlcAreaDataTypeValidator.validate(area, type, bitIndex);
+            return true;
+        } catch (IllegalArgumentException refused) {
+            return false;
+        }
+    }
+
+    private static boolean fits(final PlcArea area, final int readCount, final List<TcModelPlcRegister> registers) {
+        try {
+            PlcRegisterLayoutValidator.validate(area, readCount, registers);
+            return true;
+        } catch (IllegalArgumentException refused) {
+            return false;
+        }
+    }
+
+    /** 없는 값이면 null입니다. */
+    private static <T extends Enum<T>> T findEnum(final String value, final Class<T> type) {
+        return Arrays.stream(type.getEnumConstants())
+                .filter(candidate -> value != null && candidate.name().equalsIgnoreCase(value.trim())).findFirst().orElse(null);
+    }
+
+    private static String codes(final Enum<?>[] values) {
+        return Arrays.stream(values).map(Enum::name).collect(Collectors.joining(", "));
     }
 
     /**

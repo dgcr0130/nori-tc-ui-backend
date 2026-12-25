@@ -45,6 +45,7 @@ import com.nori.tc.db.domain.model.TcModelMessageFlowDcopItem;
 import com.nori.tc.db.domain.model.TcModelPlcGroup;
 import com.nori.tc.db.domain.model.TcModelPlcRegister;
 import com.nori.tc.ui.adapter.db.mapper.UiModelDbMapper;
+import com.nori.tc.ui.core.exception.UiBadRequestException;
 import com.nori.tc.ui.core.port.db.ModelBranchCommandPort;
 import com.nori.tc.ui.core.port.db.ModelParentCommitPort;
 import com.nori.tc.ui.core.port.db.ModelRootCommandPort;
@@ -252,6 +253,33 @@ class JpaModelManagementPortTest {
         assertEquals(9001L, saved.messageFlowKey());
         assertEquals(8001L, saved.dcopItemKey());
         assertEquals(branchCreated.modelVersionKey(), saved.modelVersionKey());
+    }
+
+    @Test
+    @DisplayName("다른 root의 버전은 별도 메서드로만 복제하고 제조사는 부모를 따릅니다")
+    void createBranchModelFromAnyModelClonesAnotherRoot() {
+        final Fixture fixture = new Fixture();
+        final TcModel parent = model(2102L, 611L, "ROOT_MODEL", null, "2.0.0", ProtocolType.SOCKET, ModelStatus.OPERATE, "latest-desc", "PARENT-MAKER");
+        final TcModel source = model(2201L, 621L, "OTHER_MODEL", null, "1.0.0", ProtocolType.SOCKET, ModelStatus.OPERATE, "source-desc", "SOURCE-MAKER");
+        final TcModel secs = model(2301L, 631L, "SECS_MODEL", null, "1.0.0", ProtocolType.SECS, ModelStatus.OPERATE, null, null);
+        fixture.allModels.addAll(List.of(parent, source, secs));
+        fixture.paramsByVersion.put(source.modelVersionKey(), List.of(param(source.modelVersionKey(), "SITE", "OTHER")));
+        when(fixture.modelStore.upsert(any())).thenReturn(model(3101L, 711L, "ROOT_MODEL_feature_tester", "ROOT_MODEL", INITIAL_BRANCH_VERSION, ProtocolType.SOCKET, ModelStatus.DEVELOP));
+
+        final var command = new ModelBranchCommandPort.CreateBranchModelCommand(parent.modelKey(), "feature", source.modelVersionKey(), "tester");
+        assertThrows(UiBadRequestException.class, () -> fixture.port.createBranchModel(command));
+        assertThrows(UiBadRequestException.class, () -> fixture.port.createBranchModelFromAnyModel(
+                new ModelBranchCommandPort.CreateBranchModelCommand(parent.modelKey(), "feature", secs.modelVersionKey(), "tester")));
+        verify(fixture.modelStore, never()).upsert(any());
+
+        fixture.port.createBranchModelFromAnyModel(command);
+        final ArgumentCaptor<UpsertTcModel> saved = ArgumentCaptor.forClass(UpsertTcModel.class);
+        verify(fixture.modelStore).upsert(saved.capture());
+        assertEquals(List.of("ROOT_MODEL_feature_tester", "ROOT_MODEL", "source-desc", "PARENT-MAKER"),
+                List.of(saved.getValue().modelName(), saved.getValue().parentModel(), saved.getValue().description(), saved.getValue().maker()));
+        final ArgumentCaptor<UpsertTcModelParam> copied = ArgumentCaptor.forClass(UpsertTcModelParam.class);
+        verify(fixture.modelParamStore).upsert(copied.capture());
+        assertEquals("OTHER", copied.getValue().paramValue());
     }
 
     @Test

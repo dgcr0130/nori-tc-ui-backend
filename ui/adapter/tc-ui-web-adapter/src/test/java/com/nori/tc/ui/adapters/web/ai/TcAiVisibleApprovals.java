@@ -14,10 +14,15 @@ import java.util.function.Function;
 final class TcAiVisibleApprovals implements TcAiApprovalPort {
     private final Set<String> blocked;
     private final Long modelVersion;
+    private final Set<String> current;
 
-    TcAiVisibleApprovals(Set<String> blocked, Long modelVersion) {
+    TcAiVisibleApprovals(Set<String> blocked, Long modelVersion) { this(blocked, modelVersion, null); }
+
+    /** @param current 사용자의 지금 권한이며, null이면 호출 권한과 같습니다. */
+    TcAiVisibleApprovals(Set<String> blocked, Long modelVersion, Set<String> current) {
         this.blocked = Set.copyOf(blocked);
         this.modelVersion = modelVersion;
+        this.current = current;
     }
 
     @Override
@@ -26,7 +31,7 @@ final class TcAiVisibleApprovals implements TcAiApprovalPort {
         if (!ceiling.containsAll(tool.permissions())) return denied;
         var visible = new HashSet<>(tool.fields());
         visible.removeAll(blocked);
-        return read.apply(new PublicAccess(visible, ceiling, tool == TcAiPublicTool.MODEL ? modelVersion : null));
+        return read.apply(new PublicAccess(visible, current == null ? ceiling : current, tool == TcAiPublicTool.MODEL ? modelVersion : null));
     }
 
     @Override public Decision approveSend(Boundary boundary) { throw new UnsupportedOperationException("approveSend"); }

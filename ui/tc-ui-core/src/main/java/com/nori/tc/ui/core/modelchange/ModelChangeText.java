@@ -1,8 +1,6 @@
 package com.nori.tc.ui.core.modelchange;
 
-import com.nori.tc.ui.domain.common.model.UiProtocolType;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -50,10 +48,5 @@ final class ModelChangeText {
         }
         String joined = String.join(", ", shown);
         return shown.size() == names.size() ? joined : joined + " 외 " + (names.size() - shown.size()) + "개";
-    }
-
-    /** 화면에 있는 상세 종류이면 참입니다. */
-    static boolean isNode(final String node) {
-        return Arrays.stream(UiProtocolType.values()).anyMatch(type -> ModelTable.nodes(type).contains(node));
     }
 }

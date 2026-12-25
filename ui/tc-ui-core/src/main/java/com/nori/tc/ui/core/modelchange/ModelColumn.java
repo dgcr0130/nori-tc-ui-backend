@@ -4,6 +4,7 @@ import com.nori.tc.ui.core.modelflow.ModelDetailWorkflowJsonSupport;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -20,7 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
  * @param maxLength 저장할 수 있는 길이
  * @param utf16 공통 저장소가 길이를 UTF-16 단위로 다시 세는 칸이면 참입니다. 다른 칸은 DB가 글자 단위로 셉니다.
  * @param required 비워 둘 수 없으면 참
- * @param defaultValue 새 행에서 비웠을 때의 값이며, 없으면 null입니다.
+ * @param defaultValue 새 행에서 적지 않았을 때의 값이며, 없으면 null입니다. 비워 둘 수 없는 칸은 비워도 이 값입니다.
  * @param canonical 값을 저장하는 모양으로 바꾸거나, 저장할 수 없으면 이유를 가진 IllegalArgumentException을 냅니다.
  */
 record ModelColumn(String name, int maxLength, boolean utf16, boolean required, String defaultValue, UnaryOperator<String> canonical) {
@@ -44,6 +45,9 @@ record ModelColumn(String name, int maxLength, boolean utf16, boolean required, 
 
     ModelColumn orElse(final String value) { return new ModelColumn(name, maxLength, utf16, true, value, canonical); }
 
+    /** 새 행에서 적지 않으면 이 값이고, 비운다고 적으면 빈 값입니다. */
+    ModelColumn unlessWritten(final String value) { return new ModelColumn(name, maxLength, utf16, required, value, canonical); }
+
     ModelColumn checked(final UnaryOperator<String> check) {
         return new ModelColumn(name, maxLength, utf16, required, defaultValue, check);
     }
@@ -55,14 +59,33 @@ record ModelColumn(String name, int maxLength, boolean utf16, boolean required, 
         return canonical.apply(value);
     }
 
-    static String order(final String value) {
-        try {
-            int order = Integer.parseInt(value);
-            if (order >= 0) return Integer.toString(order);
-        } catch (NumberFormatException notInteger) {
-            // 아래에서 음수와 같은 이유로 거절합니다.
-        }
-        throw new IllegalArgumentException("값은 0부터 " + Integer.MAX_VALUE + "까지의 정수여야 합니다.");
+    /** 저장할 때 대문자로 바꾸는 코드값입니다. 쓸 수 있는 값인지는 상세 저장 포트가 확인합니다. */
+    static ModelColumn code(final String name) {
+        return text(name, 20).checked(value -> value.toUpperCase(Locale.ROOT));
+    }
+
+    static ModelColumn integer(final String name, final int min, final int max) {
+        return text(name, Integer.MAX_VALUE).checked(value -> {
+            try {
+                int number = Integer.parseInt(value);
+                if (number >= min && number <= max) return Integer.toString(number);
+            } catch (NumberFormatException notInteger) {
+                // 아래에서 범위를 벗어난 수와 같은 이유로 거절합니다.
+            }
+            throw new IllegalArgumentException("값은 " + min + "부터 " + max + "까지의 정수여야 합니다.");
+        });
+    }
+
+    static ModelColumn decimal(final String name) {
+        return text(name, Integer.MAX_VALUE).checked(value -> {
+            try {
+                double number = Double.parseDouble(value);
+                if (Double.isFinite(number)) return Double.toString(number);
+            } catch (NumberFormatException notNumber) {
+                // 아래에서 유한하지 않은 수와 같은 이유로 거절합니다.
+            }
+            throw new IllegalArgumentException("값은 숫자여야 합니다.");
+        });
     }
 
     static String workflowFilter(final String value) {

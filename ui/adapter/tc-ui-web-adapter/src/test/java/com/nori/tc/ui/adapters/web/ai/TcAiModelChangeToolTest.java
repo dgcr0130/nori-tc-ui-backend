@@ -14,6 +14,7 @@ import com.nori.tc.ui.core.modelchange.ModelContent;
 import com.nori.tc.ui.core.modelchange.ModelProposal;
 import com.nori.tc.ui.core.modelchange.ModelProposalAnswer;
 import com.nori.tc.ui.core.modelchange.ModelProposalService;
+import com.nori.tc.ui.core.modelchange.NewModel;
 import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.domain.common.model.UiDcopCollectionRule;
 import com.nori.tc.ui.domain.common.model.UiModelStatus;
@@ -44,10 +45,11 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
-/** 모델 변경 도구 두 개가 계약의 칸·순서·상한으로 답하는지 확인합니다. */
+/** 모델 변경 도구가 계약의 칸·순서·상한으로 답하는지 확인합니다. */
 class TcAiModelChangeToolTest {
     private static final Instant NOW = Instant.parse("2026-12-25T00:00:00Z");
     private static final List<String> NODES = List.of("model-parameter", "secs-message", "mes-message", "variableides", "reportides",
@@ -169,7 +171,7 @@ class TcAiModelChangeToolTest {
     @Test
     void createdProposalGivesItsIdAndWarnings() {
         var proposal = new ModelProposal(UUID.fromString("3f0c1f4e-6d0b-4c57-9f0e-0f5c0b7f9a11"), "job", "a".repeat(64), "EDIT_MODEL", 7, "kim",
-                "DEMO_MODEL", UiProtocolType.SECS, 11, "EDIT", true, "b".repeat(64),
+                "DEMO_MODEL", UiProtocolType.SECS, 11L, "EDIT", true, "b".repeat(64), null,
                 List.of(new ModelChange(ModelChange.Op.REMOVE, "mes-message", "A", null, null, null, Map.of())), List.of(),
                 List.of("지우려는 010-1234-5678 메시지를 쓰는 Flow가 있습니다."), ModelProposal.Status.PENDING, NOW, NOW.plusSeconds(86_400), null, null, null);
         when(proposals.propose("job", 7, "DEMO_MODEL", "[]")).thenReturn(Optional.of(new ModelProposalAnswer(proposal, List.of())));
@@ -194,6 +196,41 @@ class TcAiModelChangeToolTest {
     void proposalNeedsTheWritePermission() {
         assertEquals(Status.DENIED, propose(Set.of("MODEL_READ")).status());
         verify(proposals, never()).propose(any(), anyLong(), any(), any());
+    }
+
+    @Test
+    void newModelProposalAlsoGivesTheNameToBeMade() {
+        var proposal = new ModelProposal(UUID.fromString("3f0c1f4e-6d0b-4c57-9f0e-0f5c0b7f9a11"), "job", "a".repeat(64), "NEW_MODEL", 7, "kim",
+                "NEW_CLN_T01_kim", UiProtocolType.SECS, null, null, false, null, new NewModel("NEW_CLN", true, "T01", null, null, null),
+                List.of(), List.of(), List.of("알림"), ModelProposal.Status.PENDING, NOW, NOW.plusSeconds(86_400), null, null, null);
+        when(proposals.proposeNew("job", 7, "NEW_CLN", "{}", false)).thenReturn(new ModelProposalAnswer(proposal, List.of()));
+        var result = proposeNew(Set.of("MODEL_READ", "MODEL_WRITE"), null);
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(List.of(Map.of("status", "CREATED", "proposalId", "3f0c1f4e-6d0b-4c57-9f0e-0f5c0b7f9a11", "expiresAt", "2026-12-26T00:00:00Z",
+                "changeCount", 0, "modelName", "NEW_CLN_T01_kim", "problems", List.of(), "warnings", List.of("알림"))),
+                result.items().stream().map(AiToolItem::values).toList());
+        assertEquals(200, envelope(result).http());
+        when(proposals.proposeNew("job", 7, "NEW_CLN", "{}", false)).thenReturn(new ModelProposalAnswer(null, List.of("이유")));
+        assertEquals(List.of(Map.of("status", "REJECTED", "problems", List.of("이유"))),
+                proposeNew(Set.of("MODEL_READ", "MODEL_WRITE"), null).items().stream().map(AiToolItem::values).toList());
+    }
+
+    @Test
+    void equipmentIsLookedUpOnlyWithTheGivenAndTheCurrentPermission() {
+        when(proposals.proposeNew(any(), anyLong(), any(), any(), anyBoolean())).thenReturn(new ModelProposalAnswer(null, List.of("이유")));
+        var both = Set.of("MODEL_READ", "MODEL_WRITE", "EQP_READ");
+        proposeNew(both, both);
+        verify(proposals).proposeNew("job", 7, "NEW_CLN", "{}", true);
+        proposeNew(both, Set.of("MODEL_READ", "MODEL_WRITE"));
+        proposeNew(Set.of("MODEL_READ", "MODEL_WRITE"), both);
+        verify(proposals, times(2)).proposeNew("job", 7, "NEW_CLN", "{}", false);
+        assertEquals(Status.DENIED, proposeNew(Set.of("MODEL_READ"), both).status());
+        verify(proposals, times(3)).proposeNew(any(), anyLong(), any(), any(), anyBoolean());
+    }
+
+    private AiToolResult proposeNew(Set<String> given, Set<String> current) {
+        var approvals = new TcAiVisibleApprovals(Set.of(), null, current);
+        return call(new TcAiModelChangeToolConfiguration(approvals, proposals).tcAiModelProposeNew(), given, Map.of("model", "NEW_CLN", "spec", "{}"));
     }
 
     private AiToolResult context(String focus, Set<String> permissions) {

@@ -10,11 +10,14 @@ import com.nori.tc.ui.domain.model.UiModelEventId;
 import com.nori.tc.ui.domain.model.UiModelMdf;
 import com.nori.tc.ui.domain.model.UiModelMesMessage;
 import com.nori.tc.ui.domain.model.UiModelMessageFlow;
+import com.nori.tc.ui.domain.model.UiModelPlcGroup;
+import com.nori.tc.ui.domain.model.UiModelPlcRegister;
 import com.nori.tc.ui.domain.model.UiModelReportId;
 import com.nori.tc.ui.domain.model.UiModelSecsMessage;
 import com.nori.tc.ui.domain.model.UiModelSocketMessage;
 import com.nori.tc.ui.domain.model.UiModelVariableId;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,11 +72,77 @@ class ModelDraftTest {
             ADD    | mdf          | -       | -    | NEW  | {"target":"MES","fields":"[{\\"name\\":\\"A\\"}]"} | mdf 'NEW'의 fields 값은 [{"name":글자,"var":글자,"required":참·거짓}] 모양의 JSON 배열이어야 합니다.
             ADD    | mdf          | -       | -    | LOAD_MES | {"target":"MES"}                  | mdf에 'LOAD_MES' 이름이 이미 있습니다.
             ADD    | reportides   | -       | SVID | R9   | {}                                    | 1번째 변경에 종류(type)를 쓸 수 없습니다. 종류는 variableides에만 씁니다.
-            ADD    | eventides    | W       | -    | E9   | {}                                    | 1번째 변경에 업무 이름을 쓸 수 없습니다. 업무 이름은 workflow에만 씁니다.
+            ADD    | eventides    | W       | -    | E9   | {}                                    | 1번째 변경에 workflowName을 쓸 수 없습니다. workflow와 plc-register에만 씁니다.
             """)
     void changeThatTheScreenCannotMakeIsRejected(String op, String node, String workflow, String type, String name, String cells, String problem) {
         assertEquals(List.of(problem), problems(secs(), change(op, node, empty(workflow), empty(type), name, null, cells)));
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            ADD    | plc-group    | -      | STATUS | {}                                                 | plc-group에 'STATUS' 이름이 이미 있습니다.
+            ADD    | plc-group    | STATUS | NEW    | {}                                                 | 1번째 변경에 workflowName을 쓸 수 없습니다. workflow와 plc-register에만 씁니다.
+            ADD    | plc-group    | -      | NEW    | {"area":"COIL","startAddress":"0","readCount":"1"} | plc-group 'NEW'의 pollPeriodMs 값은 비울 수 없습니다.
+            SET    | plc-group    | -      | STATUS | {"startAddress":"-1"}                              | plc-group 'STATUS'의 startAddress 값은 0부터 2147483647까지의 정수여야 합니다.
+            SET    | plc-group    | -      | STATUS | {"readCount":"0"}                                  | plc-group 'STATUS'의 readCount 값은 1부터 2147483647까지의 정수여야 합니다.
+            SET    | plc-group    | -      | STATUS | {"pollPeriodMs":null}                              | plc-group 'STATUS'의 pollPeriodMs 값은 비울 수 없습니다.
+            ADD    | plc-register | -      | V      | {}                                                 | 1번째 변경에 plc-register 소속 그룹 이름(workflowName)이 없습니다.
+            ADD    | plc-register | NONE   | V      | {"wordOffset":"0","dataType":"INT16"}              | plc-register 'NONE / V'에 적은 그룹 'NONE'이 plc-group에 없습니다.
+            ADD    | plc-register | STATUS | V      | {"wordOffset":"0"}                                 | plc-register 'STATUS / V'의 dataType 값은 비울 수 없습니다.
+            SET    | plc-register | STATUS | SPEED  | {"bitIndex":"16"}                                  | plc-register 'STATUS / SPEED'의 bitIndex 값은 0부터 15까지의 정수여야 합니다.
+            SET    | plc-register | STATUS | SPEED  | {"byteIndex":"2"}                                  | plc-register 'STATUS / SPEED'의 byteIndex 값은 0부터 1까지의 정수여야 합니다.
+            SET    | plc-register | STATUS | SPEED  | {"length":"0"}                                     | plc-register 'STATUS / SPEED'의 length 값은 1부터 2147483647까지의 정수여야 합니다.
+            SET    | plc-register | STATUS | SPEED  | {"scale":"NaN"}                                    | plc-register 'STATUS / SPEED'의 scale 값은 숫자여야 합니다.
+            SET    | plc-register | STATUS | SPEED  | {"scale":"0.10"}                                   | plc-register 'STATUS / SPEED' 값은 바뀌는 것이 없습니다.
+            SET    | plc-register | STATUS | SPEED  | {"bcdSigned":"yes"}                                | plc-register 'STATUS / SPEED'의 bcdSigned 값은 true, false 가운데 하나여야 합니다.
+            SET    | plc-register | STATUS | SPEED  | {"variableName":"X"}                               | plc-register 'STATUS / SPEED'에 없는 칸입니다. 쓸 수 있는 칸: wordOffset, dataType, length, bitIndex, byteIndex, byteOrder, wordOrder, scale, bcdSigned, charEncoding, description
+            """)
+    void plcChangeThatTheScreenCannotMakeIsRejected(String op, String node, String group, String name, String cells, String problem) {
+        assertEquals(List.of(problem), problems(plc(), change(op, node, empty(group), null, name, null, cells)));
+    }
+
+    @Test
+    void groupAndRegistersAreReadTogetherAndOnlyTheirOwnGroupIsChecked() {
+        var draft = draft(plc(), change("ADD", "plc-register", "NEW", null, "V", "{\"workflowName\":\"STATUS\",\"type\":null,\"name\":\"SPEED\"}", "{\"dataType\":\"int32\"}"),
+                change("ADD", "plc-group", null, null, "NEW", "{\"workflowName\":null,\"type\":null,\"name\":\"STATUS\"}", "{}"));
+        assertEquals(List.of(), draft.problems());
+        assertEquals(List.of("새 plc-group 'NEW'은(는) 'STATUS' 그룹의 설정만 본뜹니다. 그 그룹의 레지스터는 따라오지 않습니다."), draft.warnings());
+        assertEquals(List.of("NEW", "1", "V", "INT32", "", "", "", "BIG_ENDIAN", "", "0.1", "true", "", ""), ModelTable.PLC_REGISTER.values(draft.rows(ModelTable.PLC_REGISTER).getLast())
+                .stream().map(value -> value == null ? "" : value).toList());
+        // 레지스터를 저장하면 레지스터가 있는 그룹을 모두 다시 확인합니다. 레지스터가 없는 옛 그룹은 보지 않습니다.
+        assertEquals(List.of("STATUS", "NEW"), checked(draft));
+        assertEquals(List.of("EMPTY"), checked(draft(plc(), change("SET", "plc-group", null, null, "EMPTY", null, "{\"readCount\":\"3\"}"))));
+        assertEquals(List.of(), checked(draft(plc(), change("ADD", "model-parameter", null, null, "A", null, "{}"))));
+    }
+
+    @Test
+    void removingAGroupTakesItsRegistersWithIt() {
+        var draft = draft(plc(), remove("plc-group", null, null, "STATUS"));
+        assertEquals(List.of(), draft.problems());
+        assertEquals(List.of("지우려는 plc-group 'STATUS'의 레지스터 2개도 함께 지워집니다: SPEED, READY."), draft.warnings());
+        assertEquals(List.of(), draft.rows(ModelTable.PLC_REGISTER));
+        assertEquals(List.of(), warnings(plc(), remove("plc-group", null, null, "EMPTY")));
+        assertEquals(List.of("plc-register 'STATUS / NEW'에 적은 그룹 'STATUS'이 plc-group에 없습니다."), problems(plc(), remove("plc-group", null, null, "STATUS"),
+                change("ADD", "plc-register", "STATUS", null, "NEW", null, "{\"wordOffset\":\"0\",\"dataType\":\"INT16\"}")));
+    }
+
+    @Test
+    void newItemCollectsTheLastValueUnlessItSaysOtherwise() {
+        var draft = draft(secs(), change("ADD", "dcop-itemes", null, null, "A", null, "{}"), change("ADD", "dcop-itemes", null, null, "B", null, "{\"collectionRule\":null}"),
+                change("ADD", "dcop-itemes", null, null, "C", null, "{\"collectionRule\":\"MAX\"}"));
+        assertEquals(Arrays.asList("LAST", null, "MAX"), draft.applied().stream().map(one -> one.after().cell("collectionRule")).toList());
+        assertTrue(draft.preview().getFirst().cells().contains(new Cell("collectionRule", null, "LAST")));
+        assertEquals(List.of("dcop-itemes 'B'의 collectionRule이 비어 있어 업무 서버가 이 항목을 수집하지 않습니다."), draft.warnings());
+        assertEquals(List.of("dcop-itemes 'TEMP'의 collectionRule이 비어 있어 업무 서버가 이 항목을 수집하지 않습니다."),
+                warnings(secs(), change("SET", "dcop-itemes", null, null, "TEMP", null, "{\"collectionRule\":\"\"}")));
+        // 본뜬 행이 비어 있으면 기본값을 넣지 않습니다.
+        var copied = draft(socket(), change("ADD", "dcop-itemes", null, null, "NEW", "{\"workflowName\":null,\"type\":null,\"name\":\"HIDDEN\"}", "{}"));
+        assertNull(copied.applied().getFirst().after().cell("collectionRule"));
+        assertEquals(1, copied.warnings().size());
+        assertEquals(List.of(), warnings(socket(), change("SET", "dcop-itemes", null, null, "HIDDEN", null, "{\"orderRule\":\"1\"}")));
+    }
+
+    private static List<String> checked(ModelDraft draft) { return draft.plcGroupsToCheck().stream().map(row -> row.key().name()).toList(); }
 
     @Test
     void kindsAndCellsFollowTheProtocol() {
@@ -227,15 +296,19 @@ class ModelDraftTest {
         assertTrue(problems.getFirst().length() <= 256, problems.getFirst());
     }
 
+    private static UiProtocolType protocol(ModelContent content) {
+        return !content.plcGroups().isEmpty() ? UiProtocolType.PLC : content.socketMessages().isEmpty() ? UiProtocolType.SECS : UiProtocolType.SOCKET;
+    }
+
     private static ModelDraft draft(ModelContent content, String... changes) {
-        var protocol = content.socketMessages().isEmpty() ? UiProtocolType.SECS : UiProtocolType.SOCKET;
+        var protocol = protocol(content);
         var parsed = ModelChangeParser.parse("[" + String.join(",", changes) + "]", protocol);
         assertEquals(List.of(), parsed.problems());
         return ModelDraft.of(content, protocol, parsed.changes());
     }
 
     private static List<String> problems(ModelContent content, String... changes) {
-        var protocol = content.socketMessages().isEmpty() ? UiProtocolType.SECS : UiProtocolType.SOCKET;
+        var protocol = protocol(content);
         var parsed = ModelChangeParser.parse("[" + String.join(",", changes) + "]", protocol);
         return parsed.problems().isEmpty() ? ModelDraft.of(content, protocol, parsed.changes()).problems() : parsed.problems();
     }
@@ -274,6 +347,14 @@ class ModelDraftTest {
     private static ModelContent socket() {
         return new ModelContent(List.of(), List.of(), List.of(new UiModelSocketMessage(1, KEY, "WO", null, null)), List.of(), List.of(), List.of(), List.of(), List.of(), Map.of(),
                 List.of(), List.of(new UiModelDcopItem(9L, KEY, "HIDDEN", "V_OLD", "V", null, null, null, null)), List.of(), List.of());
+    }
+
+    private static ModelContent plc() {
+        return new ModelContent(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), Map.of(), List.of(), List.of(),
+                List.of(new UiModelPlcGroup(1, KEY, "STATUS", "HOLDING_REGISTER", 100, 10, null, 1000, null, null),
+                        new UiModelPlcGroup(2, KEY, "EMPTY", "COIL", 0, 9999, null, 1000, null, null)),
+                List.of(new UiModelPlcRegister(1, 1, "STATUS", 1, "SPEED", "FLOAT32", null, null, null, "BIG_ENDIAN", null, 0.1, true, null, null, null),
+                        new UiModelPlcRegister(2, 1, "STATUS", 0, "READY", "BOOL", null, 3, null, null, null, null, null, null, null, null)));
     }
 
     private static ModelContent with(ModelContent base, List<UiModelMessageFlow> flows, String mdf) {

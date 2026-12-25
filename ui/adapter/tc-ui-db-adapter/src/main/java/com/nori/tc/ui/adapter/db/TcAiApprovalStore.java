@@ -222,7 +222,8 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 case MODEL_BOUND -> equipment(resource).version() != null;
                 case LINE_SCOPE -> resource.equals(TcAiPublicTool.ALL) || lineExists(resource);
                 case EQUIPMENT_SCOPE -> resource.equals(TcAiPublicTool.ALL) || equipment(resource).exists();
-                case SERVICE, TRACE, SYMBOL, FILE -> true;
+                // 새 모델 이름은 아직 없는 이름일 수 있어 만들 수 있는지는 도구가 판단합니다.
+                case SERVICE, TRACE, SYMBOL, FILE, NEW_MODEL_NAME -> true;
                 // 설비로 찾은 모델은 그 설비를 볼 수 있어야 합니다.
                 case MODEL_NAME -> modelExists(resource) || equipmentModel(resource) != null
                         && ceiling.contains(EQUIPMENT_PERMISSION) && policy.codes().contains(EQUIPMENT_PERMISSION);

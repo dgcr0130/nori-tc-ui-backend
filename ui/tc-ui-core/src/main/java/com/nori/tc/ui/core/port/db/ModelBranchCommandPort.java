@@ -80,6 +80,14 @@ public interface ModelBranchCommandPort {
     UiModel createBranchModel(CreateBranchModelCommand command);
 
     /**
+     * 다른 모델의 버전도 본떠 branch model을 생성합니다.
+     *
+     * <p>{@link #createBranchModel}과 달리 복제 기준 버전이 부모 root model의 것이 아니어도 됩니다.
+     * 통신 방식은 부모와 같아야 하고, 제조사는 부모를 따릅니다.</p>
+     */
+    UiModel createBranchModelFromAnyModel(CreateBranchModelCommand command);
+
+    /**
      * 선택한 branch version을 EDIT version으로 checkout합니다.
      *
      * <p>이미 동일 branch의 EDIT version이 있으면 소유권 정책을 검증한 뒤 그 version을 반환합니다.</p>

@@ -23,9 +23,9 @@ final class ModelChangeParser {
     private static final Set<String> FIELDS = Set.of("op", "node", "name", "workflowName", "type", "like", "cells");
     private static final Set<String> LIKE_FIELDS = Set.of("workflowName", "type", "name");
     private static final List<String> VARIABLE_TYPES = Arrays.stream(UiVariableIdType.values()).map(Enum::name).toList();
-    private static final JsonMapper JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+    static final JsonMapper JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     // DB가 저장하지 못하는 글자(NUL, 짝이 맞지 않는 surrogate)와 표의 한 칸에 넣을 수 없는 제어 문자입니다.
-    private static final Pattern FORBIDDEN_IN_NAME = Pattern.compile("\\p{Cc}|\\p{Cs}");
+    static final Pattern FORBIDDEN_IN_NAME = Pattern.compile("\\p{Cc}|\\p{Cs}");
     private static final Pattern FORBIDDEN_IN_VALUE = Pattern.compile("[\\p{Cc}&&[^\\n\\r\\t]]|\\p{Cs}");
 
     record Parsed(List<ModelChange> changes, List<String> problems) {}
@@ -37,23 +37,24 @@ final class ModelChangeParser {
     private ModelChangeParser(final UiProtocolType commInterface) { this.commInterface = commInterface; }
 
     static Parsed parse(final String text, final UiProtocolType commInterface) {
-        var parser = new ModelChangeParser(commInterface);
-        parser.read(text);
-        return new Parsed(parser.changes, parser.problems);
-    }
-
-    private void read(final String text) {
         JsonNode root;
         try {
             root = JSON.readTree(text);
         } catch (JacksonException invalid) {
-            problems.add("변경 내용의 형식이 올바르지 않습니다.");
-            return;
+            return new Parsed(List.of(), List.of("변경 내용의 형식이 올바르지 않습니다."));
         }
-        if (!root.isArray() || root.isEmpty()) {
-            problems.add("바꿀 내용이 없습니다. 한 번에 1개부터 " + MAX_CHANGES + "개까지 바꿀 수 있습니다.");
-            return;
-        }
+        return root.isArray() && !root.isEmpty() ? parse(root, commInterface)
+                : new Parsed(List.of(), List.of("바꿀 내용이 없습니다. 한 번에 1개부터 " + MAX_CHANGES + "개까지 바꿀 수 있습니다."));
+    }
+
+    /** @param changes 비어 있을 수 있는 JSON 배열 */
+    static Parsed parse(final JsonNode changes, final UiProtocolType commInterface) {
+        var parser = new ModelChangeParser(commInterface);
+        parser.read(changes);
+        return new Parsed(parser.changes, parser.problems);
+    }
+
+    private void read(final JsonNode root) {
         if (root.size() > MAX_CHANGES) {
             problems.add("한 번에 " + MAX_CHANGES + "개까지 바꿀 수 있습니다. " + root.size() + "개를 나눠서 요청해 주세요.");
             return;
@@ -95,8 +96,7 @@ final class ModelChangeParser {
         String node = source.get("node").asString();
         var table = ModelTable.find(node);
         if (table == null) {
-            return rejected(ModelChangeText.isNode(node) ? node + " 변경은 아직 지원하지 않습니다."
-                    : label + "의 종류를 알 수 없습니다.");
+            return rejected(label + "의 종류를 알 수 없습니다.");
         }
         if (!ModelTable.nodes(commInterface).contains(node)) {
             return rejected("이 모델의 통신 방식(" + commInterface + ")에는 " + node + " 종류가 없습니다.");
@@ -130,9 +130,11 @@ final class ModelChangeParser {
         String workflowName = null;
         if (table.usesWorkflowName()) {
             workflowName = source.get("workflowName").isString() ? source.get("workflowName").asString().trim() : "";
-            if (workflowName.isEmpty()) return invalid(label + "에 workflow 업무 이름(workflowName)이 없습니다.");
+            if (workflowName.isEmpty()) {
+                return invalid(label + "에 " + (table == ModelTable.FLOW ? "workflow 업무" : "plc-register 소속 그룹") + " 이름(workflowName)이 없습니다.");
+            }
         } else if (!source.get("workflowName").isNull()) {
-            return invalid(label + "에 업무 이름을 쓸 수 없습니다. 업무 이름은 workflow에만 씁니다.");
+            return invalid(label + "에 workflowName을 쓸 수 없습니다. workflow와 plc-register에만 씁니다.");
         }
         String type = null;
         if (table.usesType()) {

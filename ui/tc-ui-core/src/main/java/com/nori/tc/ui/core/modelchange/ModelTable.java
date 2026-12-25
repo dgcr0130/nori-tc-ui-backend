@@ -32,15 +32,33 @@ enum ModelTable {
     EVENT("eventides", 100, List.of(ModelColumn.text("reportId", 1000), enabled(), description()),
             content -> content.events().stream().map(row -> ModelRow.of(name(row.eventId()), null, "reportId", row.reportId(),
                     "enabled", Boolean.toString(row.enabled()), "description", row.description())).toList()),
+    /** 이름, 영역과 배치의 규칙은 저장하는 쪽이 압니다({@code ModelDetailCommandPort.findPlcProblems}). */
+    PLC_GROUP("plc-group", 1000, List.of(ModelColumn.code("area").notEmpty(),
+            ModelColumn.integer("startAddress", 0, Integer.MAX_VALUE).notEmpty(), ModelColumn.integer("readCount", 1, Integer.MAX_VALUE).notEmpty(),
+            ModelColumn.integer("pollPeriodMs", 1, Integer.MAX_VALUE).notEmpty(), ModelColumn.text("addressQualifier", 100), description()),
+            content -> content.plcGroups().stream().map(row -> ModelRow.of(name(row.messageName()), null, "area", row.area(),
+                    "startAddress", Integer.toString(row.startAddress()), "readCount", Integer.toString(row.readCount()),
+                    "pollPeriodMs", Integer.toString(row.pollPeriodMs()), "addressQualifier", row.addressQualifier(),
+                    "description", row.description())).toList()),
+    PLC_REGISTER("plc-register", 1000, List.of(ModelColumn.integer("wordOffset", 0, Integer.MAX_VALUE).notEmpty(),
+            ModelColumn.code("dataType").notEmpty(), ModelColumn.integer("length", 1, Integer.MAX_VALUE),
+            ModelColumn.integer("bitIndex", 0, 15), ModelColumn.integer("byteIndex", 0, 1), ModelColumn.code("byteOrder"),
+            ModelColumn.code("wordOrder"), ModelColumn.decimal("scale"), ModelColumn.oneOf("bcdSigned", "true", "false"),
+            ModelColumn.text("charEncoding", 50), description()),
+            content -> content.plcRegisters().stream().map(row -> ModelRow.of(new Key(row.groupMessageName(), null, row.variableName()), null,
+                    "wordOffset", Integer.toString(row.wordOffset()), "dataType", row.dataType(), "length", text(row.length()),
+                    "bitIndex", text(row.bitIndex()), "byteIndex", text(row.byteIndex()), "byteOrder", row.byteOrder(),
+                    "wordOrder", row.wordOrder(), "scale", text(row.scale()), "bcdSigned", text(row.bcdSigned()),
+                    "charEncoding", row.charEncoding(), "description", row.description())).toList()),
     DCOP("dcop-itemes", 1000, List.of(ModelColumn.text("eventId", 100), ModelColumn.text("variableId", 1000).countedInUtf16(),
-            ModelColumn.oneOf("collectionRule", Arrays.stream(UiDcopCollectionRule.values()).map(Enum::name).toArray(String[]::new)),
-            ModelColumn.text("calculationRule", 2000),
-            ModelColumn.text("orderRule", Integer.MAX_VALUE).checked(ModelColumn::order)),
+            ModelColumn.oneOf("collectionRule", Arrays.stream(UiDcopCollectionRule.values()).map(Enum::name).toArray(String[]::new))
+                    .unlessWritten(UiDcopCollectionRule.LAST.name()),
+            ModelColumn.text("calculationRule", 2000), ModelColumn.integer("orderRule", 0, Integer.MAX_VALUE)),
             content -> content.dcopItems().stream().map(row -> ModelRow.of(name(row.dcopItemName()), row.dcopItemKey(),
                     "eventId", row.eventId(), "variableId", row.variableId(),
                     "collectionRule", row.collectionRule() == null ? null : row.collectionRule().name(),
                     "calculationRule", row.calculationRule(),
-                    "orderRule", row.orderRule() == null ? null : row.orderRule().toString())).toList()),
+                    "orderRule", text(row.orderRule()))).toList()),
     MDF("mdf", 1000, List.of(ModelColumn.oneOf("target", MdfDocument.TARGETS).notEmpty(),
             ModelColumn.oneOf("output", MdfDocument.OUTPUTS), ModelColumn.text("template", Integer.MAX_VALUE),
             ModelColumn.text("fields", Integer.MAX_VALUE).checked(ModelColumn::mdfFields)),
@@ -96,13 +114,19 @@ enum ModelTable {
     /** {@code ModelDetailCommandPort.saveDetailRows}가 받는 값의 순서입니다. */
     List<String> values(final ModelRow row) {
         var values = new ArrayList<String>();
-        values.add(row.key().name());
-        if (usesType()) values.add(row.key().type());
         for (var column : columns) values.add(row.cell(column.name()));
+        if (this == PLC_REGISTER) {
+            values.add(1, row.key().name());
+            values.addFirst(row.key().workflowName());
+            return values;
+        }
+        if (usesType()) values.addFirst(row.key().type());
+        values.addFirst(row.key().name());
         return values;
     }
 
-    boolean usesWorkflowName() { return this == FLOW; }
+    /** Flow의 업무 이름이나 레지스터의 소속 그룹처럼 이름을 하나 더 쓰면 참입니다. */
+    boolean usesWorkflowName() { return this == FLOW || this == PLC_REGISTER; }
 
     boolean usesType() { return this == VARIABLE; }
 
@@ -111,7 +135,7 @@ enum ModelTable {
 
     boolean message() { return communicationMessage() || this == MES_MESSAGE; }
 
-    /** 바꿀 수 없는 종류이면 null입니다. */
+    /** 없는 종류이면 null입니다. */
     static ModelTable find(final String node) {
         return Arrays.stream(values()).filter(table -> table.node.equals(node)).findFirst().orElse(null);
     }
@@ -125,6 +149,8 @@ enum ModelTable {
     }
 
     private static Key name(final String name) { return new Key(null, null, name); }
+
+    private static String text(final Object value) { return value == null ? null : value.toString(); }
 
     private static ModelColumn description() { return ModelColumn.text("description", 2000); }
 

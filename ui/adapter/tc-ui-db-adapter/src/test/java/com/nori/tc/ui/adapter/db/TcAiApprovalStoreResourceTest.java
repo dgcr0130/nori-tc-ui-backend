@@ -57,7 +57,7 @@ class TcAiApprovalStoreResourceTest {
             "LOG_SEARCH_ERRORS, ALL, true", "LOG_SEARCH_SERVICE, mes-backend, false", "LOG_SEARCH_EQUIPMENT, ETC_001, true",
             "LOG_SEARCH_EQUIPMENT, ETC_999, false",
             "MODEL_CHANGE_CONTEXT, DEMO_MODEL, true", "MODEL_PROPOSE_CHANGE, DEMO_MODEL, true", "MODEL_CHANGE_CONTEXT, ETC_001, true",
-            "MODEL_PROPOSE_CHANGE, ETC_001, true", "MODEL_CHANGE_CONTEXT, ETC_999, false", "MODEL_CHANGE_CONTEXT, demo_model, false",
+            "MODEL_PROPOSE_CHANGE, ETC_001, true", "MODEL_PROPOSE_NEW, 아직 없는 모델, true", "MODEL_PROPOSE_NEW, DEMO_MODEL, true", "MODEL_CHANGE_CONTEXT, ETC_999, false", "MODEL_CHANGE_CONTEXT, demo_model, false",
             "MODEL, ETC_001, true", "MODEL, ETC_999, false", "SELF, actor:7, true", "SELF, actor:8, false"})
     void sendApprovalAndPublicReadAgreeForEveryResourceKind(TcAiPublicTool tool, String resource, boolean allowed) {
         var scope = scope(tool, resource, null);
@@ -72,6 +72,7 @@ class TcAiApprovalStoreResourceTest {
         assertNotNull(read(TcAiPublicTool.TRACE_READ, "0123456789abcdef"));
         assertNotNull(read(TcAiPublicTool.CODE_SEARCH, "GatewayRuntime"));
         assertNotNull(read(TcAiPublicTool.CODE_READ, "GatewayRuntime.java#L1"));
+        assertNotNull(read(TcAiPublicTool.MODEL_PROPOSE_NEW, "ETC_999"));
         assertEquals(List.of(), lookups);
     }
 
@@ -122,6 +123,7 @@ class TcAiApprovalStoreResourceTest {
         current.remove("MODEL_WRITE");
         assertNull(read(TcAiPublicTool.MODEL_CHANGE_CONTEXT, "DEMO_MODEL"));
         assertNull(read(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "DEMO_MODEL"));
+        assertNull(read(TcAiPublicTool.MODEL_PROPOSE_NEW, "아직 없는 모델"));
         assertEquals(List.of(Verdict.DENY), store.checkCurrent(boundary("RESULT_READ",
                 scope(TcAiPublicTool.MODEL_PROPOSE_CHANGE, "DEMO_MODEL", null))).verdicts());
         assertNotNull(read(TcAiPublicTool.MODEL, "ETC_001"));

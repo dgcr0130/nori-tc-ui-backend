@@ -294,6 +294,22 @@ final class JpaModelManagementSupport {
         return sourceModel;
     }
 
+    /** 부모와 통신 방식이 같으면 어느 모델의 버전이든 복제 기준으로 씁니다. */
+    TcModel resolveAnySourceModel(
+            final JpaModelManagementPort.CreateBranchModelCommand command,
+            final TcModel parentLatest,
+            final List<TcModel> allModels
+    ) {
+        if (command.sourceModelVersionKey() == null) {
+            return parentLatest;
+        }
+        final TcModel sourceModel = requireModelVersion(command.sourceModelVersionKey(), allModels);
+        if (sourceModel.commInterface() != parentLatest.commInterface()) {
+            throw new UiBadRequestException("통신 방식이 다른 모델은 복제할 수 없습니다.");
+        }
+        return sourceModel;
+    }
+
     String generateNextBranchBaselineVersion(final String branchModelName, final List<TcModel> allModels, final LocalDate currentDate) {
         return generateNextBaselineVersion(branchModelName, allModels, currentDate);
     }

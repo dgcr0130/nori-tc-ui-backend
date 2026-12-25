@@ -15,6 +15,18 @@ import com.nori.tc.ui.domain.model.UiModel;
  */
 public interface ModelRootCommandPort {
 
+    /** 새 root model에 넣는 MDF의 이름입니다. */
+    String DEFAULT_MDF_NAME = "MDF";
+
+    /** 업무 서버가 메시지 정의를 하나 이상 기대하므로 새 root model에 넣는 MDF입니다. */
+    String DEFAULT_MDF_XML = """
+            <mdf>
+              <message name="DEFAULT_MES_MESSAGE" target="MES" output="KAFKA">
+                <field name="EQPID" var="EQPID" required="false"/>
+              </message>
+            </mdf>
+            """;
+
     /**
      * root model 생성 명령입니다.
      *

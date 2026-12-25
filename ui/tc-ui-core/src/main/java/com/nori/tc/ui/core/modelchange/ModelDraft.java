@@ -35,6 +35,8 @@ final class ModelDraft {
     private final Map<ModelTable, Map<Key, ModelRow>> rows = new EnumMap<>(ModelTable.class);
     private final List<Applied> applied = new ArrayList<>();
     private final List<String> problems = new ArrayList<>();
+    /** 그룹을 지워 함께 지워지는 레지스터의 이름입니다. */
+    private final Map<String, List<String>> droppedRegisters = new LinkedHashMap<>();
     private final ModelContent.Mdf mdf;
     private MdfDocument document;
 
@@ -62,6 +64,7 @@ final class ModelDraft {
         if (draft.changed(ModelTable.MDF) && draft.document.messages().isEmpty()) {
             draft.problems.add("MDF에는 메시지가 하나 이상 있어야 합니다. 마지막 메시지는 지울 수 없습니다.");
         }
+        if (draft.changed(ModelTable.PLC_GROUP)) draft.dropRegistersWithoutGroup();
         draft.applied.forEach(draft::checkReferences);
         return draft;
     }
@@ -74,6 +77,14 @@ final class ModelDraft {
 
     /** 바꾸지 않은 행은 값과 순서가 그대로이고, 새 행은 뒤에 있습니다. */
     List<ModelRow> rows(final ModelTable table) { return List.copyOf(rows.get(table).values()); }
+
+    /** 바꾼 그룹이며, 레지스터를 바꾸면 모든 레지스터를 다시 저장하므로 레지스터가 있는 그룹 전부입니다. */
+    List<ModelRow> plcGroupsToCheck() {
+        var names = applied.stream().filter(one -> one.table() == ModelTable.PLC_GROUP).map(one -> one.key().name())
+                .collect(Collectors.toSet());
+        if (changed(ModelTable.PLC_REGISTER)) rows.get(ModelTable.PLC_REGISTER).keySet().forEach(key -> names.add(key.workflowName()));
+        return rows(ModelTable.PLC_GROUP).stream().filter(row -> names.contains(row.key().name())).toList();
+    }
 
     String mdfName() { return mdf.name(); }
 
@@ -127,12 +138,14 @@ final class ModelDraft {
             if (source == null) throw new IllegalArgumentException("본뜰 " + ModelChangeText.target(table, like) + " 행이 없습니다.");
         }
         var cells = new LinkedHashMap<String, String>();
-        for (var column : table.columns(commInterface)) cells.put(column.name(), source == null ? null : stored(source.cell(column.name())));
+        for (var column : table.columns(commInterface)) {
+            cells.put(column.name(), source == null ? column.defaultValue() : stored(source.cell(column.name())));
+        }
         cells.putAll(change.cells());
         return new ModelRow(key, null, cells);
     }
 
-    /** 비운 칸에 기본값을 넣고, 비울 수 없는 칸이 비었으면 거절합니다. */
+    /** 비울 수 없는 칸이 비었으면 기본값을 넣고, 기본값이 없으면 거절합니다. */
     private ModelRow completed(final ModelChange change, final ModelTable table, final ModelRow row) {
         var filled = new LinkedHashMap<String, String>();
         for (var column : table.columns(commInterface)) {
@@ -164,9 +177,19 @@ final class ModelDraft {
         }
     }
 
+    /** DB는 그룹을 지우면 그 레지스터도 지웁니다. */
+    private void dropRegistersWithoutGroup() {
+        var groups = names(ModelTable.PLC_GROUP);
+        rows.get(ModelTable.PLC_REGISTER).keySet().removeIf(key -> !groups.contains(key.workflowName())
+                && droppedRegisters.computeIfAbsent(key.workflowName(), group -> new ArrayList<>()).add(key.name()));
+    }
+
     /** 화면이 목록에서만 고르게 하는 이름이 합친 뒤의 모델에 없으면 거절합니다. */
     private void checkReferences(final Applied one) {
         if (one.after() == null) return;
+        if (one.table() == ModelTable.PLC_REGISTER) {
+            missing(one, "그룹", "plc-group", one.key().workflowName(), names(ModelTable.PLC_GROUP));
+        }
         if (one.table() == ModelTable.DCOP && one.sets("eventId")) {
             missing(one, "eventId", "eventides", one.after().cell("eventId"), names(ModelTable.EVENT));
         }
@@ -205,6 +228,13 @@ final class ModelDraft {
                 warnings.add("새 " + ModelChangeText.target(one.table(), one.key())
                         + " 메시지를 처리하는 Flow가 없습니다. Flow를 만들기 전에는 이 메시지를 받아도 처리하지 않습니다.");
             }
+            if (one.table() == ModelTable.PLC_GROUP && one.change().like() != null) {
+                warnings.add("새 " + ModelChangeText.target(one.table(), one.key()) + "은(는) '" + ModelChangeText.name(one.change().like().name())
+                        + "' 그룹의 설정만 본뜹니다. 그 그룹의 레지스터는 따라오지 않습니다.");
+            }
+            if (one.table() == ModelTable.DCOP && one.sets("collectionRule") && one.after().cell("collectionRule") == null) {
+                warnings.add(ModelChangeText.target(one.table(), one.key()) + "의 collectionRule이 비어 있어 업무 서버가 이 항목을 수집하지 않습니다.");
+            }
             if (one.change().op() == Op.SET && one.table() == ModelTable.MDF) {
                 String target = ModelChangeText.target(one.table(), one.key());
                 if (mdf.document().shorthand(one.key().name())) {
@@ -225,6 +255,11 @@ final class ModelDraft {
             var flows = messages().contains(name) ? List.<String>of() : flowsOf(name);
             return flows.isEmpty() ? Optional.empty() : Optional.of("지우려는 " + target + " 메시지를 쓰는 Flow가 있습니다. 업무 "
                     + ModelChangeText.names(flows) + "의 Flow를 함께 확인해 주세요.");
+        }
+        if (one.table() == ModelTable.PLC_GROUP) {
+            var registers = droppedRegisters.getOrDefault(name, List.of());
+            return registers.isEmpty() ? Optional.empty() : Optional.of("지우려는 " + target + "의 레지스터 " + registers.size()
+                    + "개도 함께 지워집니다: " + ModelChangeText.names(registers) + ".");
         }
         var users = switch (one.table()) {
             // 종류가 다른 같은 ID가 남아 있으면 가리키는 이름은 끊어지지 않습니다.

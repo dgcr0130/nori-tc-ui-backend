@@ -196,7 +196,7 @@ class TcAiIntegrationTest {
         assertEquals(1, context.getBeansOfType(AiRequestIdentityResolver.class).size());
         var registered = context.getBeansOfType(AiToolRegistration.class).values().stream().map(AiToolRegistration::toolId).sorted().toList();
         assertTrue(registered.stream().allMatch(tool -> catalog.contract(tool) != null));
-        assertEquals(27, registered.size());
+        assertEquals(28, registered.size());
         var response = question();
         assertEquals(202, response.statusCode()); assertNull(gatewayFailure.get());
         assertEquals(5, results.size());
@@ -259,8 +259,8 @@ class TcAiIntegrationTest {
     void modelProposalNeedsLoginCsrfAndTheModelPermissionOfTheMethod() throws Exception {
         String url = "/api/model/ai-proposals/3f0c1f4e-6d0b-4c57-9f0e-0f5c0b7f9a11";
         var proposal = new com.nori.tc.ui.core.modelchange.ModelProposal(UUID.fromString(url.substring(url.lastIndexOf('/') + 1)), "job",
-                "a".repeat(64), "EDIT_MODEL", 7, "fixture-user", "DEMO_MODEL", com.nori.tc.ui.domain.common.model.UiProtocolType.SOCKET, 11,
-                "EDIT", true, "b".repeat(64), List.of(), List.of(), List.of(), com.nori.tc.ui.core.modelchange.ModelProposal.Status.PENDING,
+                "a".repeat(64), "EDIT_MODEL", 7, "fixture-user", "DEMO_MODEL", com.nori.tc.ui.domain.common.model.UiProtocolType.SOCKET, 11L,
+                "EDIT", true, "b".repeat(64), null, List.of(), List.of(), List.of(), com.nori.tc.ui.core.modelchange.ModelProposal.Status.PENDING,
                 FROM, FROM.plusSeconds(60), null, null, null);
         when(proposals.find(proposal.id(), 7)).thenReturn(proposal);
         when(proposals.apply(proposal.id(), 7, "fixture-user")).thenReturn(proposal);

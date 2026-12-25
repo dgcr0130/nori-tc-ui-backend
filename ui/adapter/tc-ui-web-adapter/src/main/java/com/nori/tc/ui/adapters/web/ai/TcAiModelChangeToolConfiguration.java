@@ -4,6 +4,7 @@ import com.nori.ai.integration.api.AiToolCall;
 import com.nori.ai.integration.api.AiToolItem;
 import com.nori.ai.integration.api.AiToolRegistration;
 import com.nori.ai.integration.api.AiToolResult;
+import com.nori.tc.ui.core.ai.TcAiSecretNames;
 import com.nori.tc.ui.core.ai.TcAiTextMasker;
 import com.nori.tc.ui.core.modelchange.ModelChangeContext;
 import com.nori.tc.ui.core.modelchange.ModelContent;
@@ -31,10 +32,13 @@ public class TcAiModelChangeToolConfiguration {
     /** 브로커가 받는 결과 항목 수입니다. */
     private static final int MAX_ITEMS = 100;
     private static final int MAX_FOCUS_LENGTH = 256;
+    private static final String EQUIPMENT_PERMISSION = "EQP_READ";
+    private final TcAiApprovalPort approvals;
     private final TcAiToolRegistrar registrar;
     private final ModelProposalService proposals;
 
     public TcAiModelChangeToolConfiguration(final TcAiApprovalPort approvals, final ModelProposalService proposals) {
+        this.approvals = approvals;
         this.registrar = new TcAiToolRegistrar(approvals);
         this.proposals = proposals;
     }
@@ -54,6 +58,20 @@ public class TcAiModelChangeToolConfiguration {
         return registrar.registered(TcAiPublicTool.MODEL_PROPOSE_CHANGE, call -> TcAiToolResults.beforeDeadline(call,
                 proposals.propose(call.jobId(), userPk(call), argument(call, "model"), argument(call, "changes"))
                         .map(TcAiModelChangeToolConfiguration::answer).orElseGet(TcAiModelChangeToolConfiguration::empty)));
+    }
+
+    @Bean
+    public AiToolRegistration tcAiModelProposeNew() {
+        return registrar.registered(TcAiPublicTool.MODEL_PROPOSE_NEW, call -> TcAiToolResults.beforeDeadline(call,
+                answer(proposals.proposeNew(call.jobId(), userPk(call), argument(call, "model"), argument(call, "spec"),
+                        equipmentReadable(call)))));
+    }
+
+    /** 모델 이름으로 설비를 찾을 때처럼 위임받은 권한과 지금 권한에 설비 조회가 모두 있어야 합니다. */
+    private boolean equipmentReadable(final AiToolCall call) {
+        return call.permissionCodes().contains(EQUIPMENT_PERMISSION)
+                && approvals.readPublic(call.subject(), call.permissionCodes(), TcAiPublicTool.MODEL_PROPOSE_NEW, argument(call, "model"),
+                        call.deadline(), grant -> grant.currentPermissions().contains(EQUIPMENT_PERMISSION), false);
     }
 
     private static AiToolResult empty() {
@@ -108,7 +126,7 @@ public class TcAiModelChangeToolConfiguration {
         var content = context.content();
         var rows = new ArrayList<Row>();
         content.parameters().forEach(row -> rows.add(row(ref, "model-parameter", row.modelParamKey(), row.paramName(), null,
-                TcAiToolValues.secretParameter(row.paramName()) && row.paramValue() != null ? TcAiToolValues.SECRET_VALUE : row.paramValue(),
+                TcAiSecretNames.contains(row.paramName()) && row.paramValue() != null ? TcAiToolValues.SECRET_VALUE : row.paramValue(),
                 null, row.description(), List.of())));
         content.secsMessages().forEach(row -> rows.add(row(ref, "secs-message", row.secsMsgKey(), row.secsMsgName(), null, null,
                 null, row.description(), List.of())));
@@ -240,6 +258,8 @@ public class TcAiModelChangeToolConfiguration {
             values.put("proposalId", proposal.id().toString());
             values.put("expiresAt", proposal.expiresAt().toString());
             values.put("changeCount", proposal.changes().size());
+            // tc.model.proposeChange의 출력에는 없는 칸이라 새 모델일 때만 나갑니다.
+            values.put("modelName", proposal.modelName());
             values.put("problems", List.of());
             values.put("warnings", masked(proposal.warnings()));
         }

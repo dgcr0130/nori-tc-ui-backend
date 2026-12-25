@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 /**
@@ -59,14 +60,6 @@ public class JpaModelManagementPort implements ModelRootCommandPort, ModelBranch
     private static final Logger log = LoggerFactory.getLogger(JpaModelManagementPort.class);
 
     private static final String EDIT_VERSION = "EDIT";
-    private static final String DEFAULT_ROOT_MDF_NAME = "MDF";
-    private static final byte[] DEFAULT_ROOT_MDF_XML = """
-            <mdf>
-              <message name="DEFAULT_MES_MESSAGE" target="MES" output="KAFKA">
-                <field name="EQPID" var="EQPID" required="false"/>
-              </message>
-            </mdf>
-            """.getBytes(StandardCharsets.UTF_8);
 
     private final TcModelStore modelStore;
     private final TcModelMdfStore modelMdfStore;
@@ -159,8 +152,8 @@ public class JpaModelManagementPort implements ModelRootCommandPort, ModelBranch
         modelMdfStore.upsert(new UpsertTcModelMdf(
                 null,
                 modelVersionKey,
-                DEFAULT_ROOT_MDF_NAME,
-                DEFAULT_ROOT_MDF_XML
+                DEFAULT_MDF_NAME,
+                DEFAULT_MDF_XML.getBytes(StandardCharsets.UTF_8)
         ));
     }
 
@@ -227,6 +220,30 @@ public class JpaModelManagementPort implements ModelRootCommandPort, ModelBranch
     @Override
     @Transactional
     public UiModel createBranchModel(final CreateBranchModelCommand command) {
+        return createBranchModel(command, (parentLatest, allModels) -> {
+            final TcModel source = support.resolveBranchSourceModel(command, parentLatest, allModels);
+            return new BranchSource(source, source.maker());
+        });
+    }
+
+    /**
+     * 다른 모델의 버전도 본떠 branch model을 생성합니다.
+     */
+    @Override
+    @Transactional
+    public UiModel createBranchModelFromAnyModel(final CreateBranchModelCommand command) {
+        return createBranchModel(command, (parentLatest, allModels) ->
+                new BranchSource(support.resolveAnySourceModel(command, parentLatest, allModels), parentLatest.maker()));
+    }
+
+    /** 복제 기준 버전과 새 branch의 제조사입니다. */
+    private record BranchSource(TcModel model, String maker) {
+    }
+
+    private UiModel createBranchModel(
+            final CreateBranchModelCommand command,
+            final BiFunction<TcModel, List<TcModel>, BranchSource> resolveSource
+    ) {
         support.validateCreateBranchCommand(command);
         final String currentUser = support.normalizeCurrentUser(command.currentUser());
         final String suffix = support.normalizeRequiredText(command.suffix(), "suffix");
@@ -235,7 +252,8 @@ public class JpaModelManagementPort implements ModelRootCommandPort, ModelBranch
             final List<TcModel> allModels = loadAllModels();
             final TcModel parentLatest = support.requireLatestModel(command.parentModelKey(), allModels);
             support.ensureRootModel(parentLatest);
-            final TcModel sourceModel = support.resolveBranchSourceModel(command, parentLatest, allModels);
+            final BranchSource source = resolveSource.apply(parentLatest, allModels);
+            final TcModel sourceModel = source.model();
 
             final String branchModelName = support.buildBranchModelName(parentLatest.modelName(), suffix, currentUser);
             if (support.existsModelName(branchModelName)) {
@@ -255,7 +273,7 @@ public class JpaModelManagementPort implements ModelRootCommandPort, ModelBranch
                     sourceModel.commInterface(),
                     ModelStatus.DEVELOP,
                     sourceModel.description(),
-                    sourceModel.maker(),
+                    source.maker(),
                     currentUser,
                     currentUser
             ));

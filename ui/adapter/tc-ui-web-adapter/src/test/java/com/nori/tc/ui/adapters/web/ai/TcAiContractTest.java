@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** 공유 골든 픽스처(설계 3.10)와 TC 웹 어댑터의 실제 등록 Bean으로 만든 호스트 계약을 대조합니다. */
 class TcAiContractTest {
-    private static final String FIXTURE_SHA256 = "3ddc4398ba2cb98575b2d4bf276c67f2339d05c14ef80e8ed4db602109083ba9";
-    private static final String TC_CONTRACT_DIGEST = "e79365be938789d6aff3899f6d9ff592ae5ed16e0732aade5d3f0731f69a5cec";
+    private static final String FIXTURE_SHA256 = "0c882338faf9f0190c351c9a2bd8880721827bfbadd0b7fcfccf2e8a42192b47";
+    private static final String TC_CONTRACT_DIGEST = "f3e7b2e41f44a87a96bf75a645c3f7cdc14b75d354a0e256b8e5f749c381c0de";
 
     @Test
     void tcContractMatchesGoldenBytesAndDigest() throws IOException {
@@ -37,7 +37,7 @@ class TcAiContractTest {
                     assertThat(context).hasNotFailed();
                     var tools = List.copyOf(context.getBeansOfType(AiToolRegistration.class).values());
                     var documents = List.copyOf(context.getBeansOfType(AiDocumentScopeRegistration.class).values());
-                    assertEquals(29, tools.size() + documents.size());
+                    assertEquals(30, tools.size() + documents.size());
                     catalog.set(new AiContractCatalog("TC", "AI_REVIEW", tools, documents));
                 });
         assertArrayEquals(golden, catalog.get().json());

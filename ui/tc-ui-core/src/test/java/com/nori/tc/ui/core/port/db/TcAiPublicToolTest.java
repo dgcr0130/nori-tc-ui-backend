@@ -29,8 +29,8 @@ class TcAiPublicToolTest {
     }
 
     @Test
-    void thereAreTwentySevenDistinctTools() {
-        assertEquals(27, Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).distinct().count());
+    void thereAreTwentyEightDistinctTools() {
+        assertEquals(28, Arrays.stream(TcAiPublicTool.values()).map(TcAiPublicTool::id).distinct().count());
     }
 
     @Test
@@ -107,9 +107,11 @@ class TcAiPublicToolTest {
         for (String model : List.of("DEMO_MAKER_MODEL_T02_admin", "한글 모델-1 (가)", "a/b#c", "😀".repeat(256))) {
             assertEquals(model, TcAiPublicTool.MODEL_CHANGE_CONTEXT.resource("7", Map.of("model", model, "focus", "")));
             assertEquals(model, TcAiPublicTool.MODEL_PROPOSE_CHANGE.resource("7", Map.of("model", model, "changes", "[]")));
+            assertEquals(model, TcAiPublicTool.MODEL_PROPOSE_NEW.resource("7", Map.of("model", model, "spec", "{}")));
         }
         for (String model : List.of("", " ", " A", "A ", "A\nB", "😀".repeat(257))) {
             assertNull(TcAiPublicTool.MODEL_CHANGE_CONTEXT.resource("7", Map.of("model", model, "focus", "")), model);
+            assertNull(TcAiPublicTool.MODEL_PROPOSE_NEW.resource("7", Map.of("model", model, "spec", "{}")), model);
         }
         assertNull(TcAiPublicTool.MODEL_CHANGE_CONTEXT.resource("7", Map.of("model", "A")));
     }

@@ -8,9 +8,11 @@ import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.ModelBranchCommandPort;
 import com.nori.tc.ui.core.port.db.ModelCrudPort;
 import com.nori.tc.ui.core.port.db.ModelDetailCommandPort;
+import com.nori.tc.ui.core.port.db.ModelDetailCommandPort.PlcProblem;
 import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
 import com.nori.tc.ui.core.port.db.ModelFlowCommandPort;
 import com.nori.tc.ui.core.port.db.ModelProposalPort;
+import com.nori.tc.ui.core.port.db.ModelRootCommandPort;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.domain.auth.UiUserAccount;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
@@ -21,6 +23,7 @@ import com.nori.tc.ui.domain.model.UiModel;
 import com.nori.tc.ui.domain.model.UiModelMdf;
 import com.nori.tc.ui.domain.model.UiModelMessageFlow;
 import com.nori.tc.ui.domain.model.UiModelParam;
+import com.nori.tc.ui.domain.model.UiModelPlcGroup;
 import com.nori.tc.ui.domain.model.UiModelSocketMessage;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -53,11 +56,12 @@ class ModelProposalServiceTest {
     private final ModelDetailQueryPort details = mock(ModelDetailQueryPort.class);
     private final ModelDetailCommandPort detailCommands = mock(ModelDetailCommandPort.class);
     private final ModelFlowCommandPort flowCommands = mock(ModelFlowCommandPort.class);
+    private final ModelRootCommandPort roots = mock(ModelRootCommandPort.class);
     private final ModelBranchCommandPort branches = mock(ModelBranchCommandPort.class);
     private final EqpQueryPort equipment = mock(EqpQueryPort.class);
     private final UserPort users = mock(UserPort.class);
     private final ModelProposalService service =
-            new ModelProposalService(proposals, models, details, detailCommands, flowCommands, branches, equipment, users);
+            new ModelProposalService(proposals, models, details, detailCommands, flowCommands, roots, branches, equipment, users);
 
     @BeforeEach
     void model() {
@@ -100,7 +104,7 @@ class ModelProposalServiceTest {
             SET    | model-parameter | PORTCOUNT | {}                     | model-parameter 'PORTCOUNT' 값은 바뀌는 것이 없습니다.
             ADD    | secs-message    | S1F1      | {}                     | 이 모델의 통신 방식(SOCKET)에는 secs-message 종류가 없습니다.
             ADD    | workflow        | A         | {}                     | 1번째 변경에 workflow 업무 이름(workflowName)이 없습니다.
-            ADD    | plc-group       | A         | {}                     | plc-group 변경은 아직 지원하지 않습니다.
+            ADD    | plc-group       | A         | {}                     | 이 모델의 통신 방식(SOCKET)에는 plc-group 종류가 없습니다.
             ADD    | table           | A         | {}                     | 1번째 변경의 종류를 알 수 없습니다.
             MOVE   | model-parameter | A         | {}                     | 1번째 변경의 동작은 추가(ADD), 수정(SET), 삭제(REMOVE) 가운데 하나여야 합니다.
             ADD    | model-parameter | ' '       | {}                     | 1번째 변경에 model-parameter 이름이 없습니다.
@@ -125,7 +129,7 @@ class ModelProposalServiceTest {
     void fieldsThatThisKindDoesNotUseMustBeEmpty(String field) {
         String change = change("SET", "model-parameter", "PORTCOUNT", "{\"value\":\"5\"}");
         assertEquals(List.of(switch (field) {
-            case "workflowName" -> "1번째 변경에 업무 이름을 쓸 수 없습니다. 업무 이름은 workflow에만 씁니다.";
+            case "workflowName" -> "1번째 변경에 workflowName을 쓸 수 없습니다. workflow와 plc-register에만 씁니다.";
             case "type" -> "1번째 변경에 종류(type)를 쓸 수 없습니다. 종류는 variableides에만 씁니다.";
             default -> "model-parameter 'PORTCOUNT'에는 본뜰 행을 적을 수 없습니다. 본뜨기는 추가할 때만 됩니다.";
         }), rejected("[" + change.replace("\"" + field + "\":null", "\"" + field + "\":\"X\"") + "]"));
@@ -216,6 +220,65 @@ class ModelProposalServiceTest {
         var warnings = accepted("[" + change("REMOVE", "socket-message", "WO_TEST", "{}") + "]").warnings();
         assertEquals(2, warnings.size());
         warnings.forEach(warning -> assertTrue(warning.codePointCount(0, warning.length()) <= 256, warning));
+    }
+
+    @Test
+    void plcRulesOfTheScreenNameTheGroupAndTheRegister() {
+        current(version("EDIT", UiProtocolType.PLC, UiModelStatus.DEVELOP, "ROOT", "kim"));
+        when(details.findPlcGroupsByModelVersionKey(KEY)).thenReturn(List.of(new UiModelPlcGroup(1, KEY, "STATUS", "COIL", 0, 8, null, 1000, null, TIME)));
+        when(detailCommands.findPlcProblems(any(), any())).thenReturn(List.of(new PlcProblem("STATUS", null, "이유 하나"), new PlcProblem("STATUS", "V", "이유 둘")));
+        assertEquals(List.of("plc-group 'STATUS': 이유 하나", "plc-register 'STATUS / V': 이유 둘"),
+                rejected("[" + change("SET", "plc-group", "STATUS", "{\"readCount\":\"9\"}") + "]"));
+        when(detailCommands.findPlcProblems(any(), any())).thenReturn(IntStream.range(0, 60).mapToObj(index -> new PlcProblem("STATUS", "V" + index, "이유")).toList());
+        var problems = rejected("[" + change("SET", "plc-group", "STATUS", "{\"readCount\":\"9\"}") + "]");
+        assertEquals(51, problems.size());
+        assertEquals("PLC 규칙에 어긋난 곳이 10곳 더 있습니다.", problems.getLast());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {                                                                                                       | 새 모델 요청의 형식이 올바르지 않습니다.
+            []                                                                                                      | 새 모델 요청에는 changes, commInterface, copyFrom, copyVersion, maker, suffix 칸이 빠짐없이 있어야 하고 다른 칸은 없어야 합니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":null,"changes":[]}                      | 새 모델 요청에는 changes, commInterface, copyFrom, copyVersion, maker, suffix 칸이 빠짐없이 있어야 하고 다른 칸은 없어야 합니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":[],"x":1} | 새 모델 요청에는 changes, commInterface, copyFrom, copyVersion, maker, suffix 칸이 빠짐없이 있어야 하고 다른 칸은 없어야 합니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":null} | changes 값은 JSON 배열이어야 합니다. 바꿀 것이 없으면 빈 배열로 적어 주세요.
+            {"commInterface":"HTTP","maker":null,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":[]}     | 통신 방식(commInterface)은 SECS, SOCKET, PLC 가운데 하나여야 합니다.
+            {"commInterface":"SOCKET","maker":1,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":[]}      | maker 값은 글자이거나 null이어야 합니다.
+            {"commInterface":"SOCKET","maker":"123456789012345678901234567890123","suffix":null,"copyFrom":null,"copyVersion":null,"changes":[]} | 제조사(maker)가 너무 깁니다. 32자까지 쓸 수 있습니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":"A\\nB","copyFrom":null,"copyVersion":null,"changes":[]} | suffix 값에 쓸 수 없는 글자가 있습니다.
+            {"commInterface":null,"maker":null,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":[]}       | 새 모델의 통신 방식(commInterface)을 SECS, SOCKET, PLC 가운데 하나로 적어 주세요.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":null,"copyVersion":"EDIT","changes":[]} | 본뜰 모델(copyFrom) 없이 버전(copyVersion)만 적을 수 없습니다.
+            {"commInterface":"SECS","maker":null,"suffix":null,"copyFrom":"DEMO_MODEL","copyVersion":null,"changes":[]} | 통신 방식이 다른 모델은 본뜰 수 없습니다. 만들 모델은 SECS, 본뜰 모델은 SOCKET입니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":"NONE","copyVersion":null,"changes":[]} | 본뜰 모델 'NONE'을(를) 찾을 수 없습니다.
+            {"commInterface":"SOCKET","maker":null,"suffix":null,"copyFrom":null,"copyVersion":null,"changes":[{}]} | 1번째 변경의 칸이 올바르지 않습니다.
+            """)
+    void newModelThatCannotBeMadeIsRejectedWithItsReason(String spec, String problem) {
+        var saved = proposals.findCurrentVersion(MODEL);
+        when(proposals.findLatestSavedVersion(MODEL)).thenReturn(saved);
+        var answer = service.proposeNew("job", 7, "NEW_MODEL", spec, true);
+        assertNull(answer.proposal());
+        assertEquals(List.of(problem), answer.problems());
+        verify(proposals, never()).insert(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"commInterface":"SECS","maker":null,"suffix":null}  | 루트 모델의 통신 방식은 SOCKET입니다. 다른 통신 방식(SECS)의 브랜치는 만들 수 없습니다.
+            {"commInterface":null,"maker":"X","suffix":null}     | 이미 있는 루트의 제조사는 바꿀 수 없습니다. maker를 null로 적어 주세요.
+            """)
+    void branchFollowsItsRoot(String spec, String problem) {
+        current(version("26.07.09.0000", UiProtocolType.SOCKET, UiModelStatus.OPERATE, null, "lee"));
+        var saved = proposals.findCurrentVersion(MODEL);
+        when(proposals.findLatestSavedVersion(MODEL)).thenReturn(saved);
+        assertEquals(List.of(problem), service.proposeNew("job", 7, MODEL, spec.replace("}", ",\"copyFrom\":null,\"copyVersion\":null,\"changes\":[]}"), true).problems());
+    }
+
+    @Test
+    void newModelNameMustFitTheColumn() {
+        String spec = "{\"commInterface\":\"SOCKET\",\"maker\":null,\"suffix\":\"%s\",\"copyFrom\":null,\"copyVersion\":null,\"changes\":[]}";
+        // 루트 R, 밑줄 두 개, 사용자 kim을 뺀 나머지가 suffix입니다.
+        assertEquals(1000, service.proposeNew("job", 7, "R", spec.formatted("S".repeat(994)), true).proposal().modelName().length());
+        assertEquals(List.of("새 브랜치의 이름이 너무 깁니다. 1000자까지 쓸 수 있습니다."), service.proposeNew("job", 7, "R", spec.formatted("S".repeat(995)), true).problems());
     }
 
     @Test

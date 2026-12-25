@@ -6,6 +6,7 @@ import com.nori.tc.ui.core.exception.UiConflictException;
 import com.nori.tc.ui.core.modelchange.ModelChange;
 import com.nori.tc.ui.core.modelchange.ModelChangePreview;
 import com.nori.tc.ui.core.modelchange.ModelProposal;
+import com.nori.tc.ui.core.modelchange.NewModel;
 import com.nori.tc.ui.core.port.db.ModelProposalPort;
 import com.nori.tc.ui.domain.common.model.UiProtocolType;
 import com.nori.tc.ui.domain.model.UiModel;
@@ -41,9 +42,10 @@ public class JdbcModelProposalPort implements ModelProposalPort {
     private static final String LOCK_TIMEOUT = "300ms";
     private static final long RETRY_DELAY_MILLIS = 50;
     private static final Duration APPLY_LIMIT = Duration.ofSeconds(5);
+    private static final Set<String> PLC_NODES = Set.of("plc-group", "plc-register");
     private static final String COLUMNS = """
             SELECT proposal_id, job_id, changes_digest, kind, proposer_pk, proposer_id, model_name, comm_interface,
-                   base_version_key, base_version, base_is_edit, base_digest, changes, preview, warnings, status,
+                   base_version_key, base_version, base_is_edit, base_digest, new_model, changes, preview, warnings, status,
                    created_at, expires_at, applied_at, applied_by, applied_version_key
               FROM public.tc_model_change_proposal
             """;
@@ -73,6 +75,23 @@ public class JdbcModelProposalPort implements ModelProposalPort {
     }
 
     @Override
+    public Optional<UiModel> findVersion(final String modelName, final String version) {
+        return models.findByNameVersion(modelName, version).map(UiModelDbMapper::toDomain);
+    }
+
+    @Override
+    public Optional<UiModel> findLatestSavedVersion(final String modelName) {
+        return jdbc.queryForList("""
+                SELECT v.model_version_key
+                  FROM public.tc_model m JOIN public.tc_model_version v ON v.model_key = m.model_key
+                 WHERE m.model_name = ? AND upper(v.model_version) <> 'EDIT'
+                 ORDER BY v.model_version_key DESC
+                 LIMIT 1
+                """, Long.class, modelName).stream().findFirst()
+                .flatMap(models::findByModelVersionKey).map(UiModelDbMapper::toDomain);
+    }
+
+    @Override
     public Optional<ModelProposal> find(final UUID proposalId) {
         return jdbc.query(COLUMNS + " WHERE proposal_id = ?", JdbcModelProposalPort::proposal, proposalId).stream().findFirst();
     }
@@ -88,13 +107,14 @@ public class JdbcModelProposalPort implements ModelProposalPort {
         jdbc.update("""
                 INSERT INTO public.tc_model_change_proposal
                     (proposal_id, job_id, changes_digest, kind, proposer_pk, proposer_id, model_name, comm_interface,
-                     base_version_key, base_version, base_is_edit, base_digest, changes, preview, warnings, status,
+                     base_version_key, base_version, base_is_edit, base_digest, new_model, changes, preview, warnings, status,
                      created_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?)
                 ON CONFLICT (job_id, changes_digest) DO NOTHING
                 """, proposal.id(), proposal.jobId(), proposal.changesDigest(), proposal.kind(), proposal.proposerPk(),
                 proposal.proposerId(), proposal.modelName(), proposal.commInterface().name(), proposal.baseVersionKey(),
-                proposal.baseVersion(), proposal.baseIsEdit(), proposal.baseDigest(), JSON.writeValueAsString(proposal.changes()),
+                proposal.baseVersion(), proposal.baseIsEdit(), proposal.baseDigest(),
+                proposal.newModel() == null ? null : JSON.writeValueAsString(proposal.newModel()), JSON.writeValueAsString(proposal.changes()),
                 JSON.writeValueAsString(proposal.preview()), JSON.writeValueAsString(proposal.warnings()),
                 proposal.status().name(), sqlTime(proposal.createdAt()), sqlTime(proposal.expiresAt()));
         return findByJob(proposal.jobId(), proposal.changesDigest())
@@ -145,22 +165,62 @@ public class JdbcModelProposalPort implements ModelProposalPort {
 
     @Override
     public void lockModel(final String modelName, final long versionKey, final Set<String> nodes) {
-        // 편집본을 만들거나 Flow를 바꾸면 트리거가 AI 정책을 배타로 잠급니다. 모델을 쥔 채 기다리지 않도록
-        // 행을 바꾸지 않는 문장으로 같은 트리거를 먼저 실행합니다. tc_ai_lock_policy()는 공유 잠금이라 쓸 수 없습니다.
+        // 편집본을 만들거나 Flow를 바꾸면 트리거가 AI 정책을 배타로 잠급니다.
         boolean checkout = jdbc.queryForList("SELECT 1 FROM public.tc_model_version WHERE model_version_key = ? AND upper(model_version) = 'EDIT'",
                 Integer.class, versionKey).isEmpty();
-        if (checkout || nodes.contains("workflow")) jdbc.update("UPDATE public.tc_model_message_flow SET updated_at = updated_at WHERE false");
+        if (checkout || nodes.contains("workflow")) lockPolicy();
         jdbc.queryForList("SELECT model_key FROM public.tc_model WHERE model_name = ? FOR UPDATE", Long.class, modelName);
         // 버전 행을 잠그면 다른 저장이 이 버전에 행을 더하지 못하고, 자식 행을 잠그면 지우지 못합니다.
         jdbc.queryForList("SELECT model_version_key FROM public.tc_model_version WHERE model_version_key = ? FOR UPDATE",
                 Long.class, versionKey);
         for (String node : nodes) {
+            if (PLC_NODES.contains(node)) continue;
             jdbc.queryForList("SELECT 1 FROM " + table(node) + " WHERE model_version_key = ? FOR UPDATE", Integer.class, versionKey);
+        }
+        if (nodes.stream().anyMatch(PLC_NODES::contains)) {
+            // 그룹의 행을 잠그면 다른 저장이 레지스터를 더하지 못합니다.
+            jdbc.queryForList("SELECT 1 FROM public.tc_model_plc_group WHERE model_version_key = ? FOR UPDATE", Integer.class, versionKey);
+            jdbc.queryForList("""
+                    SELECT 1 FROM public.tc_model_plc_register
+                     WHERE group_key IN (SELECT group_key FROM public.tc_model_plc_group WHERE model_version_key = ?) FOR UPDATE
+                    """, Integer.class, versionKey);
         }
         if (nodes.contains("workflow") || nodes.contains("dcop-itemes")) {
             jdbc.queryForList("SELECT 1 FROM public.tc_model_message_flow_dcop_item WHERE model_version_key = ? FOR UPDATE",
                     Integer.class, versionKey);
         }
+    }
+
+    @Override
+    public void lockPolicy() {
+        // 모델을 쥔 채 기다리지 않도록 행을 바꾸지 않는 문장으로 정책을 배타로 잠그는 트리거를 먼저 실행합니다.
+        // tc_ai_lock_policy()는 공유 잠금이라 쓸 수 없습니다.
+        jdbc.update("UPDATE public.tc_model_message_flow SET updated_at = updated_at WHERE false");
+    }
+
+    @Override
+    public boolean claimNewModel(final NewModel model, final String branch, final UiProtocolType commInterface, final String user) {
+        Optional<Long> root = Optional.empty();
+        if (model.createsRoot()) {
+            root = claim(model.root(), null, commInterface, user);
+            if (root.isEmpty()) return false;
+        } else if (jdbc.queryForList("""
+                SELECT 1 FROM public.tc_model
+                 WHERE model_name = ? AND parent_model IS NULL AND comm_interface = ? FOR KEY SHARE
+                """, Integer.class, model.root(), commInterface.name()).isEmpty()) {
+            return false;
+        }
+        if (claim(branch, model.root(), commInterface, user).isPresent()) return true;
+        root.ifPresent(models::deleteByModelKey);
+        return false;
+    }
+
+    /** 버전이 없는 행을 먼저 넣고 그 키를 돌려줍니다. 이어서 부르는 모델 생성이 이 행에 버전을 붙입니다. */
+    private Optional<Long> claim(final String name, final String parent, final UiProtocolType commInterface, final String user) {
+        return jdbc.queryForList("""
+                INSERT INTO public.tc_model (model_name, parent_model, comm_interface, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT (model_name) DO NOTHING RETURNING model_key
+                """, Long.class, name, parent, commInterface.name(), user, user).stream().findFirst();
     }
 
     @Override
@@ -199,8 +259,9 @@ public class JdbcModelProposalPort implements ModelProposalPort {
     private static ModelProposal proposal(final ResultSet row, final int index) throws SQLException {
         return new ModelProposal(row.getObject("proposal_id", UUID.class), row.getString("job_id"), row.getString("changes_digest"),
                 row.getString("kind"), row.getLong("proposer_pk"), row.getString("proposer_id"), row.getString("model_name"),
-                UiProtocolType.valueOf(row.getString("comm_interface")), row.getLong("base_version_key"),
+                UiProtocolType.valueOf(row.getString("comm_interface")), row.getObject("base_version_key", Long.class),
                 row.getString("base_version"), row.getBoolean("base_is_edit"), row.getString("base_digest"),
+                row.getString("new_model") == null ? null : JSON.readValue(row.getString("new_model"), NewModel.class),
                 JSON.readValue(row.getString("changes"), new TypeReference<List<ModelChange>>() {}),
                 JSON.readValue(row.getString("preview"), new TypeReference<List<ModelChangePreview>>() {}),
                 JSON.readValue(row.getString("warnings"), new TypeReference<List<String>>() {}),

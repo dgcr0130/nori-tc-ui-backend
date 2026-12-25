@@ -1,6 +1,8 @@
 package com.nori.tc.ui.core.port.db;
 
 import com.nori.tc.ui.core.modelchange.ModelProposal;
+import com.nori.tc.ui.core.modelchange.NewModel;
+import com.nori.tc.ui.domain.common.model.UiProtocolType;
 import com.nori.tc.ui.domain.model.UiModel;
 import java.util.Optional;
 import java.util.Set;
@@ -15,6 +17,12 @@ public interface ModelProposalPort {
 
     /** 이름이 같은 모델의 편집본입니다. 편집본이 없으면 최신 버전이고, 모델이 없으면 비어 있습니다. */
     Optional<UiModel> findCurrentVersion(String modelName);
+
+    /** 이름과 버전이 모두 같은 버전입니다. 편집본도 찾습니다. */
+    Optional<UiModel> findVersion(String modelName, String version);
+
+    /** 편집본을 뺀 가장 최근 버전입니다. */
+    Optional<UiModel> findLatestSavedVersion(String modelName);
 
     Optional<ModelProposal> find(UUID proposalId);
 
@@ -38,6 +46,19 @@ public interface ModelProposalPort {
      * 잠그기 전에는 모델을 읽지 않습니다.
      */
     void lockModel(String modelName, long versionKey, Set<String> nodes);
+
+    /**
+     * 모델을 만들 때 필요한 AI 정책 잠금을 다른 잠금보다 먼저 얻습니다. {@link #inApplyTransaction} 안에서만 부릅니다.
+     */
+    void lockPolicy();
+
+    /**
+     * 만들 모델의 이름을 차지합니다. 공통 저장소는 같은 이름이 있으면 덮어쓰므로, 만들기 전에 이것으로 막습니다.
+     * {@link #inApplyTransaction} 안에서만 부릅니다.
+     *
+     * @return 같은 이름의 모델이 이미 있거나, 새로 만들지 않는 루트가 없어졌거나 통신 방식이 다르면 거짓이며 아무것도 남기지 않습니다.
+     */
+    boolean claimNewModel(NewModel model, String branch, UiProtocolType commInterface, String user);
 
     /** 상태와 적용 기록을 저장합니다. {@link #inApplyTransaction} 안에서만 부릅니다. */
     void finish(ModelProposal proposal);

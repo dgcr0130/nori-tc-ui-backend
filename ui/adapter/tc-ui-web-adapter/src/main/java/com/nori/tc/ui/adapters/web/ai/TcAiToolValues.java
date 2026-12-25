@@ -28,6 +28,7 @@ import com.nori.tc.ui.core.ai.TcAiRedisFacts.GatewayEntry;
 import com.nori.tc.ui.core.ai.TcAiReadService.OperationalSnapshot;
 import com.nori.tc.ui.core.ai.TcAiReadService.ConnectionResult;
 import com.nori.tc.ui.core.ai.TcAiReadService.RegistrationLine;
+import com.nori.tc.ui.core.ai.TcAiSecretNames;
 import com.nori.tc.ui.core.port.db.EqpQueryPort.EqpRuntimeStateView;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -39,7 +40,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -64,7 +64,6 @@ final class TcAiToolValues {
     private static final String CONDITIONS = "조회 조건";
     /** 체크아웃한 파라미터의 편집 중인 행에 붙는 버전 이름입니다. */
     private static final String EDIT_PARAM_VERSION = "EDIT";
-    private static final Set<String> SECRET_REGISTRATION_PARAMETER_NAMES = Set.of("password", "api_token", "private_key");
     /** 비밀 이름 파라미터에 값이 있음을 알리되 실제 값은 내보내지 않는 표시입니다. */
     static final String SECRET_VALUE = "[비공개]";
     /** 키가 원천 자료에서 정해지는 맵이라 이름표 대신 원래 키를 씁니다. */
@@ -256,15 +255,10 @@ final class TcAiToolValues {
     }
 
     private static void parameterValue(final Map<String, Object> values, final String name, final String value) {
-        if (secretParameter(name)) {
+        if (TcAiSecretNames.contains(name)) {
             // 값이 비어 있으면 키를 넣지 않아 비공개 값과 구분합니다.
             if (value != null && !value.isEmpty()) values.put("paramValue", SECRET_VALUE);
         } else values.put("paramValue", value);
-    }
-
-    /** 전체 이름만 대조하여 password_timeout 같은 일반 파라미터까지 가리지 않습니다. */
-    static boolean secretParameter(final String name) {
-        return name != null && SECRET_REGISTRATION_PARAMETER_NAMES.contains(name.toLowerCase(Locale.ROOT));
     }
 
     private static Map<String, Object> port(final UiEqpPortStatus value) {
