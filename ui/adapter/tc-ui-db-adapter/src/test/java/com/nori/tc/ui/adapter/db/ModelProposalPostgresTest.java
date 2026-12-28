@@ -1,6 +1,9 @@
 package com.nori.tc.ui.adapter.db;
 
+import com.nori.tc.db.core.line.store.TcLineStore;
 import com.nori.tc.db.core.model.store.TcModelStore;
+import com.nori.tc.db.core.work.store.TcWorkLotStore;
+import com.nori.tc.db.core.work.store.TcWorkStore;
 import com.nori.tc.db.jpa.common.config.TcDbJpaMapperConfiguration;
 import com.nori.tc.db.jpa.common.config.TcDbJpaStoreConfiguration;
 import com.nori.tc.ui.core.exception.UiConflictException;
@@ -24,6 +27,8 @@ import com.nori.tc.ui.core.port.db.ModelRootCommandPort;
 import com.nori.tc.ui.core.port.db.ModelRootCommandPort.CreateRootModelCommand;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Boundary;
+import com.nori.tc.ui.core.port.db.TcAiApprovalPort.FlowAccess;
+import com.nori.tc.ui.core.port.db.TcAiApprovalPort.PublicAccess;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.QueryUse;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Scope;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort.Verdict;
@@ -44,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -92,6 +98,7 @@ class ModelProposalPostgresTest {
     private static final long KIM = 7;
     private static final long LEE = 8;
     private static final String DIGEST = "d".repeat(64);
+    private static final Set<String> READS = Set.of("MODEL_READ", "EQP_READ");
 
     @Container
     private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine"));
@@ -153,6 +160,10 @@ class ModelProposalPostgresTest {
     @Autowired private EntityManager entities;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private UserPort users;
+    @Autowired private EqpQueryPort equipmentPort;
+    @Autowired private ModelCrudPort modelPort;
+    @Autowired private ModelDetailQueryPort details;
+    @Autowired private ModelProposalPort proposals;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final String model = "모델 #" + UUID.randomUUID();
 
@@ -386,6 +397,116 @@ class ModelProposalPostgresTest {
         assertTrue(consume(model, () -> { }));
     }
 
+    /** 다른 사람이 편집 중이어도 모델을 고치는 도구가 보이는 편집본과 같은 버전을 읽습니다. */
+    @Test
+    void readingByModelNameGivesTheVersionThatChangesAreBasedOn() {
+        grant(KIM, "MODEL_READ", "EQP_READ");
+        long saved = version("26.07.09.0000", "SOCKET", "lee");
+        everyKind(saved);
+        assertReads(saved, model);
+        assertEquals(List.of("P1=1", "P2=2"), readParameters(model));
+        assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW), modelRows(model, saved));
+
+        long edit = checkout(saved, "lee");
+        jdbc.update("UPDATE tc_model_param SET param_value = '9' WHERE model_version_key = ? AND param_name = 'P1'", edit);
+        assertEquals(edit, service.read(model, KIM).orElseThrow().version().modelVersionKey());
+        assertReads(edit, model);
+        assertEquals(List.of("P1=9", "P2=2"), readParameters(model));
+        assertEquals(List.of(Verdict.DENY, Verdict.DENY), modelRows(model, saved));
+        assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW), modelRows(model, edit));
+
+        // 편집본이 없으면 버전 이름이 아니라 가장 나중에 만든 버전입니다.
+        jdbc.update("DELETE FROM tc_model_version WHERE model_version_key = ?", edit);
+        long newest = jdbc.queryForObject("INSERT INTO tc_model_version (model_key, model_version, status) SELECT model_key, '26.01.01.0000', 'DEVELOP' "
+                + "FROM tc_model WHERE model_name = ? RETURNING model_version_key", Long.class, model);
+        assertEquals(newest, service.read(model, KIM).orElseThrow().version().modelVersionKey());
+        assertReads(newest, model);
+
+        var stored = scope(TcAiPublicTool.MODEL, model, String.valueOf(newest));
+        assertEquals(List.of(Verdict.ALLOW), approvals().checkCurrent(boundary(UUID.randomUUID(), List.of(stored))).verdicts());
+        jdbc.update("DELETE FROM tc_model WHERE model_name = ?", model);
+        assertReads(null, model);
+        assertEquals(List.of(Verdict.DENY), approvals().checkCurrent(boundary(UUID.randomUUID(), List.of(stored))).verdicts());
+    }
+
+    @Test
+    void readingByModelNameComesAfterTheEquipmentAndRefusesOtherNames() {
+        long group = grant(KIM, "MODEL_READ", "EQP_READ");
+        long linked = version("26.07.09.0000", "SOCKET", "lee");
+        String equipment = equipment(linked);
+        long sameName = version(equipment, "EDIT", "SOCKET", "lee");
+        assertReads(linked, equipment);
+        // 모델을 고치는 도구는 모델 이름을 먼저 봅니다.
+        assertEquals(sameName, service.read(equipment, KIM).orElseThrow().version().modelVersionKey());
+
+        String name = "Named " + UUID.randomUUID();
+        long version = version(name, "26.07.09.0000", "SOCKET", "lee");
+        assertReads(version, name);
+        for (String other : List.of(name.toUpperCase(Locale.ROOT), " " + name, name + " ", "없는 모델")) assertReads(null, other);
+        String empty = "버전 없는 모델 " + UUID.randomUUID();
+        jdbc.update("INSERT INTO tc_model (model_name, comm_interface) VALUES (?, 'SOCKET')", empty);
+        assertReads(null, empty);
+
+        jdbc.update("DELETE FROM tc_user_group_permission WHERE group_id = ? AND perm_id = (SELECT perm_id FROM tc_ui_permission WHERE perm_code = 'EQP_READ')", group);
+        assertEquals(List.of(version, -1L), List.of(modelVersion(name), flowVersion(name)));
+        jdbc.update("DELETE FROM tc_user_group_permission WHERE group_id = ?", group);
+        assertEquals(List.of(-1L, -1L), List.of(modelVersion(name), flowVersion(name)));
+    }
+
+    @Test
+    void queryByModelNameIsConsumedOnlyWhileItsVersionStays() {
+        grant(KIM, "MODEL_READ", "EQP_READ");
+        for (var tool : List.of(TcAiPublicTool.MODEL, TcAiPublicTool.FLOWS)) {
+            String name = "소비 모델 " + UUID.randomUUID();
+            long saved = version(name, "26.07.09.0000", "SOCKET", "lee");
+            assertTrue(consume(tool, name, () -> { }));
+            assertFalse(consume(tool, name, () -> checkout(saved, "lee")));
+            assertTrue(consume(tool, name, () -> { }));
+            assertFalse(consume(tool, name, () -> jdbc.update("DELETE FROM tc_model WHERE model_name = ?", name)));
+
+            // 설비로 읽는 질의는 이름이 같은 모델이 있어도 설비가 연결된 버전만 봅니다.
+            String equipment = equipment(version("연결 모델 " + UUID.randomUUID(), "26.07.09.0000", "SOCKET", "lee"));
+            long sameName = version(equipment, "26.07.09.0000", "SOCKET", "lee");
+            assertTrue(consume(tool, equipment, () -> { }));
+            assertFalse(consume(tool, equipment, () -> jdbc.update("UPDATE tc_eqp SET model_version_key = ? WHERE eqp_id = ?", sameName, equipment)));
+        }
+    }
+
+    /** 두 도구의 판정과 실제로 읽는 모델이 같은 버전인지 확인합니다. {@code expected}가 null이면 두 도구 모두 거절합니다. */
+    private void assertReads(Long expected, String resource) {
+        long version = expected == null ? -1 : expected;
+        assertEquals(List.of(version, version), List.of(modelVersion(resource), flowVersion(resource)), resource);
+        var verdict = expected == null ? Verdict.DENY : Verdict.ALLOW;
+        assertEquals(List.of(verdict, verdict), approvals().checkCurrent(boundary(UUID.randomUUID(),
+                List.of(scope(TcAiPublicTool.MODEL, resource, null), scope(TcAiPublicTool.FLOWS, resource, null)))).verdicts(), resource);
+        if (expected != null) assertEquals(version, reads().readModels(resource).getFirst().model().modelVersionKey(), resource);
+    }
+
+    private long modelVersion(String resource) {
+        return approvals().readPublic(String.valueOf(KIM), READS, TcAiPublicTool.MODEL, resource, Instant.now().plusSeconds(20),
+                PublicAccess::modelVersionKey, -1L);
+    }
+
+    private long flowVersion(String resource) {
+        return approvals().readFlows(String.valueOf(KIM), READS, resource, Instant.now().plusSeconds(20), FlowAccess::modelVersionKey, -1L);
+    }
+
+    private TcAiDbReadAdapter reads() {
+        return new TcAiDbReadAdapter(equipmentPort, mock(TcWorkStore.class), mock(TcWorkLotStore.class), modelPort, details,
+                mock(TcLineStore.class), proposals);
+    }
+
+    private List<String> readParameters(String resource) {
+        return reads().readModels(resource).getFirst().parameters().stream().map(row -> row.paramName() + "=" + row.paramValue()).toList();
+    }
+
+    /** 저장된 답에 남은 그 버전의 파라미터 행과 Flow 행을 다시 판정합니다. */
+    private List<Verdict> modelRows(String resource, long version) {
+        long flow = jdbc.queryForObject("SELECT message_flow_key FROM tc_model_message_flow WHERE model_version_key = ?", Long.class, version);
+        return approvals().checkCurrent(boundary(UUID.randomUUID(), List.of(scope(TcAiPublicTool.MODEL, resource, version + ":model-parameter:1"),
+                scope(TcAiPublicTool.FLOWS, resource, resource + ":model:" + version + ":flow:" + flow)))).verdicts();
+    }
+
     private TcAiApprovalStore approvals() {
         var permissions = mock(PermissionPort.class);
         when(permissions.findPermissionCodesByUserPk(KIM)).thenReturn(Set.of("MODEL_READ", "MODEL_WRITE", "EQP_READ"));
@@ -396,17 +517,21 @@ class ModelProposalPostgresTest {
         return approvals().checkCurrent(boundary(UUID.randomUUID(), Stream.of(resources).map(ModelProposalPostgresTest::scope).toList())).verdicts();
     }
 
-    private boolean consume(String resource, Runnable between) {
-        var boundary = boundary(UUID.randomUUID(), List.of(scope(resource)));
+    private boolean consume(String resource, Runnable between) { return consume(TcAiPublicTool.MODEL_CHANGE_CONTEXT, resource, between); }
+
+    private boolean consume(TcAiPublicTool tool, String resource, Runnable between) {
+        var boundary = boundary(UUID.randomUUID(), List.of(scope(tool, resource, null)));
         var decision = approvals().approveSend(boundary);
         assertEquals(List.of(Verdict.ALLOW), decision.verdicts());
         between.run();
         return approvals().consumeQuery(new QueryUse(decision.id(), "TC", String.valueOf(KIM), boundary.jobId(), DIGEST,
-                TcAiPublicTool.MODEL_CHANGE_CONTEXT.id(), resource, DIGEST, DIGEST, boundary.expiresAt()));
+                tool.id(), resource, DIGEST, DIGEST, boundary.expiresAt()));
     }
 
-    private static Scope scope(String resource) {
-        return new Scope(TcAiPublicTool.MODEL_CHANGE_CONTEXT.id(), resource, null, null, DIGEST, TcAiPublicTool.MODEL_CHANGE_CONTEXT.permissions());
+    private static Scope scope(String resource) { return scope(TcAiPublicTool.MODEL_CHANGE_CONTEXT, resource, null); }
+
+    private static Scope scope(TcAiPublicTool tool, String resource, String row) {
+        return new Scope(tool.id(), resource, row, null, DIGEST, tool.permissions());
     }
 
     private static Boundary boundary(UUID id, List<Scope> scopes) {
@@ -414,16 +539,18 @@ class ModelProposalPostgresTest {
                 Set.of("MODEL_READ", "MODEL_WRITE", "EQP_READ"));
     }
 
-    /** 권한 정의 셋과, 그중 {@code codes}를 가진 그룹에 속한 사용자를 만듭니다. */
+    /** 권한 정의 셋과, 그중 {@code codes}만 가진 그룹에 속한 사용자를 만듭니다. 앞 시험이 만들었으면 권한만 바꿉니다. */
     private long grant(long user, String... codes) {
         jdbc.update("INSERT INTO tc_user_info (user_pk, company, department, user_name, user_id, user_id_norm, password_hash, email, password_changed_at) "
-                + "VALUES (?, 'C', 'D', '시험', 'kim', 'kim', 'unused', 'kim@example.invalid', now())", user);
+                + "VALUES (?, 'C', 'D', '시험', 'kim', 'kim', 'unused', 'kim@example.invalid', now()) ON CONFLICT DO NOTHING", user);
         for (String code : List.of("MODEL_READ", "MODEL_WRITE", "EQP_READ")) {
             jdbc.update("INSERT INTO tc_ui_permission (perm_code, perm_name, resource_type, resource) SELECT ?, ?, 'API', ? "
                     + "WHERE NOT EXISTS (SELECT 1 FROM tc_ui_permission WHERE perm_code = ?)", code, code, "/api/test/" + code, code);
         }
-        long group = jdbc.queryForObject("INSERT INTO tc_user_group (group_code, group_name) VALUES ('TEST', '시험') RETURNING group_id", Long.class);
-        jdbc.update("INSERT INTO tc_user_group_member (user_pk, group_id) VALUES (?, ?)", user, group);
+        long group = jdbc.queryForObject("INSERT INTO tc_user_group (group_code, group_name) VALUES ('TEST', '시험') "
+                + "ON CONFLICT (group_code) DO UPDATE SET group_name = EXCLUDED.group_name RETURNING group_id", Long.class);
+        jdbc.update("INSERT INTO tc_user_group_member (user_pk, group_id) VALUES (?, ?) ON CONFLICT DO NOTHING", user, group);
+        jdbc.update("DELETE FROM tc_user_group_permission WHERE group_id = ?", group);
         for (String code : codes) {
             jdbc.update("INSERT INTO tc_user_group_permission (group_id, perm_id) SELECT ?, perm_id FROM tc_ui_permission WHERE perm_code = ?", group, code);
         }

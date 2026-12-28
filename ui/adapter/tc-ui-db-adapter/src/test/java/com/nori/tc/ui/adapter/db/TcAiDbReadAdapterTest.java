@@ -29,7 +29,8 @@ class TcAiDbReadAdapterTest {
     private final ModelCrudPort models = mock(ModelCrudPort.class);
     private final ModelDetailQueryPort details = mock(ModelDetailQueryPort.class);
     private final com.nori.tc.db.core.line.store.TcLineStore lines = mock(com.nori.tc.db.core.line.store.TcLineStore.class);
-    private final TcAiDbReadAdapter adapter = new TcAiDbReadAdapter(eqp, works, lots, models, details, lines);
+    private final ModelProposalPort proposals = mock(ModelProposalPort.class);
+    private final TcAiDbReadAdapter adapter = new TcAiDbReadAdapter(eqp, works, lots, models, details, lines, proposals);
     private static final OffsetDateTime TIME = OffsetDateTime.parse("2026-11-23T10:00+09:00");
     private static final UiEqp EQP = new UiEqp(1L, "EQP", 2, null, null, false, null,
             null, 0, 3, null, null, null, true, null, null, null, null);
@@ -71,6 +72,7 @@ class TcAiDbReadAdapterTest {
         assertEquals(old, adapter.readModels("EQP").getFirst().model());
         verify(models).findByModelVersionKey(3);
         verifyNoMoreInteractions(models);
+        verifyNoInteractions(proposals);
     }
 
     @Test
@@ -132,8 +134,21 @@ class TcAiDbReadAdapterTest {
     @Test
     void missingLinkedModelIsEmpty() {
         when(eqp.findByEqpId("EQP")).thenReturn(Optional.of(EQP));
+        when(proposals.findCurrentVersion("EQP")).thenReturn(Optional.of(model(9)));
         assertTrue(adapter.readModels("EQP").isEmpty());
         verifyNoInteractions(details);
+    }
+
+    @Test
+    void modelNameReadsTheVersionThatChangesAreBasedOn() {
+        when(proposals.findCurrentVersion("fixture-model")).thenReturn(Optional.of(model(9)));
+        var parameters = List.of(new UiModelParam(8, 9, "P8", null, null, TIME));
+        when(details.findParamsByModelVersionKey(9)).thenReturn(parameters);
+        var facts = adapter.readModels("fixture-model");
+        assertEquals(1, facts.size());
+        assertEquals(model(9), facts.getFirst().model());
+        assertEquals(parameters, facts.getFirst().parameters());
+        verifyNoInteractions(models);
     }
 
     @Test
@@ -220,7 +235,7 @@ class TcAiDbReadAdapterTest {
         runner.withPropertyValues("nori.ai.integration.enabled=true")
                 .withBean(EqpQueryPort.class, () -> eqp).withBean(TcWorkStore.class, () -> works)
                 .withBean(TcWorkLotStore.class, () -> lots).withBean(ModelCrudPort.class, () -> models)
-                .withBean(ModelDetailQueryPort.class, () -> details)
+                .withBean(ModelDetailQueryPort.class, () -> details).withBean(ModelProposalPort.class, () -> proposals)
                 .withBean(com.nori.tc.db.core.line.store.TcLineStore.class, () -> lines)
                 .run(context -> assertThat(context).hasNotFailed().hasSingleBean(TcAiReadPort.class));
     }

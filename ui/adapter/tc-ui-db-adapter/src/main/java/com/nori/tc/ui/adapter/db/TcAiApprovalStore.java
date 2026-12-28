@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -60,7 +61,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             Long version = null;
             if (boundary.purpose().equals("QUERY_SEND")) {
                 var first = boundary.scopes().getFirst();
-                if (modelBound(first.toolId())) version = evaluation.equipment(first.resourceId()).version();
+                if (modelBound(first.toolId())) version = evaluation.boundVersion(first.resourceId());
                 else if (modelNamed(first.toolId())) version = evaluation.equipmentModel(first.resourceId());
                 // 소비할 업무 도구의 자원 범위만 질의 승인의 첫 범위가 될 수 있습니다.
                 boolean consumable = first.rowId() == null && TcAiPublicTool.find(first.toolId()) != null
@@ -100,6 +101,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
     public boolean consumeQuery(QueryUse use) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
             // 소비는 정확히 한 번이며 현재 설비가 승인 시점과 같은 모델에 연결되어야 합니다.
+            // 모델 이름으로 읽는 질의는 그 이름의 지금 버전이 승인 시점과 같아야 합니다.
             lockPolicy(use.expiresAt());
             return jdbc.update("""
                     INSERT INTO public.tc_ai_query_consumption (decision_id)
@@ -110,17 +112,19 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                       AND a.scopes->0->>'toolId' = ? AND a.scopes->0->>'resourceId' = ?
                       AND (a.resource_model_version IS NULL OR EXISTS (
                           SELECT 1 FROM public.tc_eqp e
-                           WHERE e.eqp_id = ? AND e.model_version_key = a.resource_model_version))
+                           WHERE e.eqp_id = ? AND e.model_version_key = a.resource_model_version)
+                           OR (? AND NOT EXISTS (SELECT 1 FROM public.tc_eqp e WHERE e.eqp_id = ?)
+                               AND a.resource_model_version = (%s)))
                       AND clock_timestamp() < a.expires_at
                     ON CONFLICT DO NOTHING
-                    """, use.decisionId(), use.systemId(), use.subject(), use.jobId(),
+                    """.formatted(JdbcModelProposalPort.CURRENT_VERSION_KEY), use.decisionId(), use.systemId(), use.subject(), use.jobId(),
                     use.permissionDigest(), use.inputDigest(), use.contractDigest(), use.toolId(), use.resourceId(),
-                    use.resourceId()) == 1;
+                    use.resourceId(), modelBound(use.toolId()), use.resourceId(), use.resourceId()) == 1;
         }));
     }
 
     @Override
-    public <T> T readFlows(String subject, Set<String> ceiling, String eqpId, Instant expiresAt,
+    public <T> T readFlows(String subject, Set<String> ceiling, String resource, Instant expiresAt,
                            Function<FlowAccess, T> read, T denied) {
         return transaction.execute(status -> {
             lockPolicy(expiresAt);
@@ -129,7 +133,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             if (!policy.active() || !ceiling.containsAll(FLOW_PERMISSIONS) || !policy.codes().containsAll(FLOW_PERMISSIONS)) {
                 return denied;
             }
-            Long version = evaluation.equipment(eqpId).version();
+            Long version = evaluation.boundVersion(resource);
             if (version == null || !live(expiresAt)) return denied;
             var visible = new HashSet<>(FLOW_FIELDS);
             visible.removeAll(policy.blocked(FLOW_TOOL));
@@ -156,7 +160,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 return denied;
             }
             if (!evaluation.resourceAllowed(tool, resource, ceiling)) return denied;
-            Long version = tool.resourceKind() == ResourceKind.MODEL_BOUND ? evaluation.equipment(resource).version() : null;
+            Long version = tool.resourceKind() == ResourceKind.MODEL_BOUND ? evaluation.boundVersion(resource) : null;
             var visible = new HashSet<>(tool.fields());
             visible.removeAll(policy.blocked(tool.id()));
             T result = read.apply(new PublicAccess(visible, policy.codes(), version));
@@ -181,6 +185,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         private final Map<String, Equipment> equipment = new HashMap<>();
         private final Map<String, Boolean> lines = new HashMap<>();
         private final Map<String, Boolean> models = new HashMap<>();
+        private final Map<String, Optional<Long>> currentVersions = new HashMap<>();
         private final Map<List<Long>, Boolean> flows = new HashMap<>();
 
         private Evaluation(String subject) {
@@ -208,7 +213,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             return switch (tool) {
                 case SELF -> scope.rowId() == null || scope.rowId().equals(scope.resourceId());
                 case FLOWS -> flowAllowed(scope);
-                case MODEL -> scope.rowId() == null || modelRow(equipment(scope.resourceId()).version(), scope.rowId());
+                case MODEL -> scope.rowId() == null || modelRow(boundVersion(scope.resourceId()), scope.rowId());
                 default -> true;
             };
         }
@@ -219,7 +224,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
             return kind.wellFormed(resource) && switch (kind) {
                 case ACTOR -> resource.equals("actor:" + subject);
                 case EQUIPMENT -> equipment(resource).exists();
-                case MODEL_BOUND -> equipment(resource).version() != null;
+                case MODEL_BOUND -> boundVersion(resource) != null;
                 case LINE_SCOPE -> resource.equals(TcAiPublicTool.ALL) || lineExists(resource);
                 case EQUIPMENT_SCOPE -> resource.equals(TcAiPublicTool.ALL) || equipment(resource).exists();
                 // 새 모델 이름은 아직 없는 이름일 수 있어 만들 수 있는지는 도구가 판단합니다.
@@ -228,6 +233,17 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
                 case MODEL_NAME -> modelExists(resource) || equipmentModel(resource) != null
                         && ceiling.contains(EQUIPMENT_PERMISSION) && policy.codes().contains(EQUIPMENT_PERMISSION);
             };
+        }
+
+        /**
+         * 모델에 묶인 자원이 지금 가리키는 모델 버전이며, 없으면 null입니다. 설비가 먼저이고, 그 이름의 설비가 없을 때만 모델 이름으로 봅니다.
+         * 모델 이름으로 볼 때는 모델을 고치는 도구와 같은 이름 형식과 같은 버전(편집본, 없으면 최신)을 씁니다.
+         */
+        private Long boundVersion(String resource) {
+            var equipment = equipment(resource);
+            if (equipment.exists() || !ResourceKind.MODEL_NAME.wellFormed(resource)) return equipment.version();
+            return currentVersions.computeIfAbsent(resource, name -> jdbc.queryForList(JdbcModelProposalPort.CURRENT_VERSION_KEY,
+                    Long.class, name).stream().findFirst()).orElse(null);
         }
 
         /** 버전이 하나도 없는 모델은 바꿀 기준이 없으므로 없는 것으로 봅니다. */
@@ -250,7 +266,7 @@ public final class TcAiApprovalStore implements TcAiApprovalPort {
         }
 
         private boolean flowAllowed(Scope scope) {
-            Long version = equipment(scope.resourceId()).version();
+            Long version = boundVersion(scope.resourceId());
             if (scope.rowId() == null) return scope.fieldId() == null;
             String prefix = scope.resourceId() + ":model:" + version + ":flow:";
             if (!scope.rowId().startsWith(prefix)) return false;

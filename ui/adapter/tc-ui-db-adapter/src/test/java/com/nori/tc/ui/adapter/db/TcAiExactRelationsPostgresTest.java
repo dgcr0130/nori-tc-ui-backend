@@ -65,7 +65,7 @@ class TcAiExactRelationsPostgresTest {
                     assertNull(equipment.findRuntimeStateByEqpId("ETC_001").orElseThrow().connectionState());
                     var lines = new TcLineJpaStore(em, repositories.getRepository(TcLineJpaRepository.class), new TcLineEntityMapperImpl());
                     var adapter = new TcAiDbReadAdapter(equipment, mock(TcWorkStore.class), mock(TcWorkLotStore.class),
-                            mock(ModelCrudPort.class), mock(ModelDetailQueryPort.class), lines);
+                            mock(ModelCrudPort.class), mock(ModelDetailQueryPort.class), lines, mock(ModelProposalPort.class));
                     assertEquals("A line", adapter.readLine(1501).orElseThrow().lineName());
                     assertFalse(adapter.readLine(1501).orElseThrow().active());
                     assertTrue(adapter.readLine(1502).isEmpty());

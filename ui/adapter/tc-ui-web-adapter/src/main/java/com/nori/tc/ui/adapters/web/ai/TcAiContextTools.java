@@ -8,6 +8,7 @@ import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.PermissionPort;
 import com.nori.tc.ui.core.port.db.UserPort;
 import com.nori.tc.ui.core.port.db.TcAiApprovalPort;
+import com.nori.tc.ui.core.port.db.TcAiPublicTool;
 import com.nori.tc.ui.core.port.db.UiApiPermissionPort;
 import com.nori.tc.ui.core.service.ModelFlowQueryService;
 import com.nori.tc.ui.domain.auth.UiUserStatus;
@@ -55,11 +56,12 @@ final class TcAiContextTools {
 
     static AiToolResult flows(AiToolCall call, EqpQueryPort equipment, ModelFlowQueryService flows,
             TcAiApprovalPort approvals) {
-        String eqp = equipment(call);
-        if (eqp == null) return invalid();
-        return approvals.readFlows(call.subject(), call.permissionCodes(), eqp, call.deadline(), access -> {
+        String resource = TcAiPublicTool.FLOWS.resource(call.subject(), call.arguments());
+        if (resource == null || !targets(call, resource)) return invalid();
+        return approvals.readFlows(call.subject(), call.permissionCodes(), resource, call.deadline(), access -> {
             long version = access.modelVersionKey();
-            if (equipment.findByEqpId(eqp).map(row -> row.modelVersionKey() != version).orElse(true)) return denied();
+            // 그 이름의 설비가 없으면 판정 저장소가 모델 이름으로 찾은 버전입니다. 이 읽기 동안 설비는 정책 잠금으로 바뀌지 않습니다.
+            if (equipment.findByEqpId(resource).filter(row -> row.modelVersionKey() != version).isPresent()) return denied();
             var items = new ArrayList<AiToolItem>();
             var missing = new ArrayList<String>();
             for (long id : access.fieldsByFlow().keySet().stream().sorted().toList()) {
@@ -74,7 +76,7 @@ final class TcAiContextTools {
                 if (permitted.contains(TcAiApprovalPort.WORKFLOW_FIELD)) identity.put("workflowName", flow.workflowName());
                 if (permitted.contains(TcAiApprovalPort.MESSAGE_FIELD)) identity.put("messageName", flow.messageName());
                 if (!identity.isEmpty()) {
-                    items.add(item(TcAiApprovalPort.flowRow(eqp, version, id), "모델 Message Flow", fields("identity", identity)));
+                    items.add(item(TcAiApprovalPort.flowRow(resource, version, id), "모델 Message Flow", fields("identity", identity)));
                 }
             }
             var state = !missing.isEmpty() ? AiToolResult.Status.PARTIAL
@@ -131,9 +133,12 @@ final class TcAiContextTools {
 
     private static String equipment(AiToolCall call) {
         if (!call.arguments().keySet().equals(Set.of("eqp")) || !(call.arguments().get("eqp") instanceof String eqp)
-                || eqp.isBlank() || eqp.codePointCount(0, eqp.length()) > 64
-                || call.targets().stream().anyMatch(target -> !target.type().equals("EQP") || !eqp.equals(target.ref()))) return null;
+                || eqp.isBlank() || eqp.codePointCount(0, eqp.length()) > 64 || !targets(call, eqp)) return null;
         return eqp;
+    }
+
+    private static boolean targets(AiToolCall call, String resource) {
+        return call.targets().stream().allMatch(target -> target.type().equals("EQP") && resource.equals(target.ref()));
     }
 
     private static LinkedHashMap<String, Object> fields(Object... pairs) {

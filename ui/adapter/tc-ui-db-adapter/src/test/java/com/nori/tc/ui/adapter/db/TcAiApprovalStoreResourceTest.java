@@ -35,9 +35,9 @@ class TcAiApprovalStoreResourceTest {
     private static final Set<String> PERMISSIONS = Set.of("EQP_READ", "MODEL_READ", "COMM_LOG_READ", "DLQ_READ",
             "DEPLOY_READ", "AI_LOG_READ", "AI_TRACE_READ", "AI_CODE_READ", "LIVE_MAP_DEMO_RUN_READ", "MODEL_WRITE");
     private static final Set<String> LINES = Set.of("A_LINE");
-    private static final Set<String> MODELS = Set.of("DEMO_MODEL");
     private final Set<String> current = new HashSet<>(PERMISSIONS);
     private final Map<String, Long> equipment = new HashMap<>(Map.of("ETC_001", 77L));
+    private final Map<String, Long> models = new HashMap<>(Map.of("DEMO_MODEL", 55L));
     private final List<List<String>> blocks = new ArrayList<>();
     private final List<String> lookups = new ArrayList<>();
     private final List<Object> approvedVersions = new ArrayList<>();
@@ -58,6 +58,8 @@ class TcAiApprovalStoreResourceTest {
             "LOG_SEARCH_EQUIPMENT, ETC_999, false",
             "MODEL_CHANGE_CONTEXT, DEMO_MODEL, true", "MODEL_PROPOSE_CHANGE, DEMO_MODEL, true", "MODEL_CHANGE_CONTEXT, ETC_001, true",
             "MODEL_PROPOSE_CHANGE, ETC_001, true", "MODEL_PROPOSE_NEW, 아직 없는 모델, true", "MODEL_PROPOSE_NEW, DEMO_MODEL, true", "MODEL_CHANGE_CONTEXT, ETC_999, false", "MODEL_CHANGE_CONTEXT, demo_model, false",
+            "MODEL, DEMO_MODEL, true", "FLOWS, DEMO_MODEL, true", "FLOWS, ETC_001, true", "FLOWS, ETC_999, false", "MODEL, demo_model, false",
+            "MODEL, ' DEMO_MODEL', false", "FLOWS, 'DEMO_MODEL ', false", "PORTS, DEMO_MODEL, false", "LOG_EQUIPMENT, DEMO_MODEL, false",
             "MODEL, ETC_001, true", "MODEL, ETC_999, false", "SELF, actor:7, true", "SELF, actor:8, false"})
     void sendApprovalAndPublicReadAgreeForEveryResourceKind(TcAiPublicTool tool, String resource, boolean allowed) {
         var scope = scope(tool, resource, null);
@@ -92,6 +94,45 @@ class TcAiApprovalStoreResourceTest {
         assertNull(read(TcAiPublicTool.MODEL, "ETC_001"));
         assertEquals(List.of(Verdict.DENY), store.checkCurrent(boundary("RESULT_READ", scope(TcAiPublicTool.FLOWS, "ETC_001", null))).verdicts());
         assertNotNull(read(TcAiPublicTool.PORTS, "ETC_001"));
+    }
+
+    @Test
+    void modelReadToolsTakeTheEquipmentFirstAndThenTheModelName() {
+        for (var tool : List.of(TcAiPublicTool.MODEL, TcAiPublicTool.FLOWS)) {
+            store.approveSend(boundary("QUERY_SEND", scope(tool, "DEMO_MODEL", null)));
+            assertEquals(55L, read(tool, "DEMO_MODEL").modelVersionKey());
+        }
+        assertEquals(List.of(55L, 55L), approvedVersions);
+        assertEquals(List.of(Verdict.ALLOW, Verdict.ALLOW, Verdict.DENY, Verdict.DENY), rows("DEMO_MODEL", "55", "55:model-parameter:1", "77", "555"));
+
+        // 새 버전이 생기면 이전 버전의 행은 설비의 모델 버전이 바뀌었을 때처럼 거절됩니다.
+        models.put("DEMO_MODEL", 56L);
+        assertEquals(List.of(Verdict.DENY, Verdict.ALLOW), rows("DEMO_MODEL", "55:model-parameter:1", "56:model-parameter:1"));
+
+        equipment.put("DEMO_MODEL", 77L);
+        assertEquals(77L, read(TcAiPublicTool.MODEL, "DEMO_MODEL").modelVersionKey());
+        assertEquals(List.of(Verdict.DENY, Verdict.ALLOW), rows("DEMO_MODEL", "56", "77"));
+        equipment.put("DEMO_MODEL", null);
+        assertNull(read(TcAiPublicTool.MODEL, "DEMO_MODEL"));
+
+        equipment.remove("DEMO_MODEL");
+        models.remove("DEMO_MODEL");
+        assertNull(read(TcAiPublicTool.MODEL, "DEMO_MODEL"));
+        assertEquals(List.of(Verdict.DENY), rows("DEMO_MODEL", "56"));
+    }
+
+    @Test
+    void readingByModelNameNeedsTheSamePermissionsAndObeysFieldBlocks() {
+        blocks.add(List.of(TcAiPublicTool.MODEL.id(), "row.paramValue"));
+        assertFalse(read(TcAiPublicTool.MODEL, "DEMO_MODEL").visibleFields().contains("row.paramValue"));
+        assertEquals(List.of(Verdict.DENY, Verdict.ALLOW), store.checkCurrent(boundary("RESULT_READ",
+                row("DEMO_MODEL", "55:model-parameter:1", "row.paramValue"), row("DEMO_MODEL", "55:model-parameter:1", "row.paramName"))).verdicts());
+        current.remove("EQP_READ");
+        assertNotNull(read(TcAiPublicTool.MODEL, "DEMO_MODEL"));
+        assertNull(read(TcAiPublicTool.FLOWS, "DEMO_MODEL"));
+        current.remove("MODEL_READ");
+        assertNull(read(TcAiPublicTool.MODEL, "DEMO_MODEL"));
+        assertEquals(List.of(Verdict.DENY), rows("DEMO_MODEL", "55"));
     }
 
     @Test
@@ -139,6 +180,15 @@ class TcAiApprovalStoreResourceTest {
         assertTrue(read(TcAiPublicTool.LOG_SERVICE, "ALL").visibleFields().contains("message"));
     }
 
+    private List<Verdict> rows(String resource, String... rows) {
+        return store.checkCurrent(boundary("RESULT_READ", java.util.Arrays.stream(rows).map(row -> row(resource, row, "modelName"))
+                .toArray(Scope[]::new))).verdicts();
+    }
+
+    private static Scope row(String resource, String row, String field) {
+        return new Scope(TcAiPublicTool.MODEL.id(), resource, row, field, "d".repeat(64), TcAiPublicTool.MODEL.permissions());
+    }
+
     private PublicAccess read(TcAiPublicTool tool, String resource) {
         // denied에 null을 넘기면 저장소의 null 거절에 걸리므로 구별되는 값을 씁니다.
         var denied = new PublicAccess(Set.of("denied"), Set.of(), null);
@@ -171,7 +221,12 @@ class TcAiApprovalStoreResourceTest {
             row.add(equipment.get(id));
             return row;
         }
-        if (sql.contains("FROM public.tc_model m JOIN public.tc_model_version v")) return MODELS.contains(call.<String>getArgument(2));
+        if (sql.equals(JdbcModelProposalPort.CURRENT_VERSION_KEY)) {
+            lookups.add(sql);
+            Long version = models.get(call.<String>getArgument(2));
+            return version == null ? List.of() : List.of(version);
+        }
+        if (sql.contains("FROM public.tc_model m JOIN public.tc_model_version v")) return models.containsKey(call.<String>getArgument(2));
         if (sql.contains("tc_user_group_member")) {
             for (String code : current) feed(call.getArgument(1), code, null);
             return null;

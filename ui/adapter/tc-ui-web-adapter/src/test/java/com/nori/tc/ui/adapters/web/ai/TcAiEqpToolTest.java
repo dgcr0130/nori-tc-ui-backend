@@ -317,6 +317,17 @@ class TcAiEqpToolTest {
         }
     }
 
+    @Test
+    void modelReadByNameShowsTheVersionItRead() {
+        var row = new UiModelParam(8, 3, "PORTCOUNT", "4", null, TIME);
+        when(port.readModels("ETC_MODEL")).thenReturn(List.of(new ModelFacts(model(), List.of(row), List.of(), List.of(), List.of())));
+        var result = call(TcAiPublicTool.MODEL, Map.of("eqp", "ETC_MODEL"), Set.of("MODEL_READ"), Set.of());
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(List.of("3", "3:model-parameter:8"), refs(result));
+        assertEquals(Map.of("modelName", "ETC_MODEL", "modelVersion", "v3", "status", "OPERATE", "maker", "시험 제조사"), result.items().getFirst().values());
+        assertEquals(Status.DENIED, call(TcAiPublicTool.MODEL, Map.of("eqp", "ETC_MODEL"), Set.of("EQP_READ"), Set.of()).status());
+    }
+
     private void assertBlocked(TcAiPublicTool tool, String field, String hidden, String visible) {
         var result = call(tool, Map.of("eqp", EQP), Set.of("EQP_READ"), Set.of(field));
         assertEquals(Status.PARTIAL, result.status());

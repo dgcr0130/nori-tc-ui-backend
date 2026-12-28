@@ -132,6 +132,16 @@ class TcAiPublicToolTest {
         assertNull(TcAiPublicTool.OVERVIEW.resource("7", Map.of("scope", " ")));
     }
 
+    @Test
+    void modelReadToolsAlsoTakeModelNames() {
+        for (var tool : List.of(TcAiPublicTool.MODEL, TcAiPublicTool.FLOWS)) {
+            for (String name : List.of("ETC_001", "한글 모델-1 (가)", "😀".repeat(256))) {
+                assertEquals(name, tool.resource("7", Map.of("eqp", name)));
+            }
+            for (String name : List.of("", " ", "😀".repeat(257))) assertNull(tool.resource("7", Map.of("eqp", name)), name);
+        }
+    }
+
     private static Map<String, Object> period(String name, String value) {
         return Map.of(name, value, "from", PERIOD_FROM, "to", PERIOD_TO);
     }

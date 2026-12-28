@@ -121,6 +121,22 @@ class TcAiContextToolsTest {
         preserve("model-flow", result);
     }
 
+    @Test void modelNameWithoutSuchEquipmentReadsTheApprovedVersion() {
+        String model = "DEMO_MODEL_" + "가".repeat(80);
+        permit(model, Map.of(31L, TcAiApprovalPort.FLOW_FIELDS));
+        when(flowPort.findFlowByMessageFlowKey(19,31)).thenReturn(Optional.of(new UiMessageFlow(31,"WF","S6F11","E1",null,"{}","Collect","{}",List.of(),List.of())));
+        var result = TcAiContextTools.flows(flowCall(model, model), equipment, flows, approvals);
+        assertEquals(AiToolResult.Status.SUCCESS, result.status());
+        assertEquals(model + ":model:19:flow:31", result.items().getFirst().ref());
+        assertEquals(Map.of("identity", Map.of("workflowName", "WF", "messageName", "S6F11")), result.items().getFirst().values());
+        assertEquals(AiToolResult.Status.FAILED, TcAiContextTools.flows(flowCall(model, "OTHER"), equipment, flows, approvals).status());
+    }
+
+    private static AiToolCall flowCall(String resource, String target) {
+        return new AiToolCall("TC", "stage5-fixture", "tc.model.flows", "7", Set.of("EQP_READ", "MODEL_READ"), Map.of("eqp", resource),
+                List.of(new AiToolCall.Target("EQP", target)), AT.plusSeconds(60), AT);
+    }
+
     /** 브로커가 버릴 이름은 등록된 도구가 먼저 빼고 누락으로 알립니다. */
     @Test void registeredFlowToolReportsNamesTheBrokerWouldDrop() {
         linked(19);
@@ -195,8 +211,10 @@ class TcAiContextToolsTest {
         verifyNoInteractions(flowPort);
     }
 
-    private void permit(Map<Long, Set<String>> fields) {
-        when(approvals.readFlows(eq("7"), eq(TcAiApprovalPort.FLOW_PERMISSIONS), eq("ETC_001"), any(), any(), any(AiToolResult.class)))
+    private void permit(Map<Long, Set<String>> fields) { permit("ETC_001", fields); }
+
+    private void permit(String resource, Map<Long, Set<String>> fields) {
+        when(approvals.readFlows(eq("7"), eq(TcAiApprovalPort.FLOW_PERMISSIONS), eq(resource), any(), any(), any(AiToolResult.class)))
                 .thenAnswer(invocation -> {
                     java.util.function.Function<TcAiApprovalPort.FlowAccess, AiToolResult> read = invocation.getArgument(4);
                     return read.apply(new TcAiApprovalPort.FlowAccess(19, fields));

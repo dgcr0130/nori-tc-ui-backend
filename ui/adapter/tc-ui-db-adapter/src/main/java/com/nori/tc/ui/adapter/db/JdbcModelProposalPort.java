@@ -43,6 +43,14 @@ public class JdbcModelProposalPort implements ModelProposalPort {
     private static final long RETRY_DELAY_MILLIS = 50;
     private static final Duration APPLY_LIMIT = Duration.ofSeconds(5);
     private static final Set<String> PLC_NODES = Set.of("plc-group", "plc-register");
+    /** 모델 이름 하나로 지금의 버전을 고릅니다. 모델을 읽는 AI 도구의 판정({@link TcAiApprovalStore})도 이 질의를 씁니다. */
+    static final String CURRENT_VERSION_KEY = """
+            SELECT v.model_version_key
+              FROM public.tc_model m JOIN public.tc_model_version v ON v.model_key = m.model_key
+             WHERE m.model_name = ?
+             ORDER BY upper(v.model_version) = 'EDIT' DESC, v.model_version_key DESC
+             LIMIT 1
+            """;
     private static final String COLUMNS = """
             SELECT proposal_id, job_id, changes_digest, kind, proposer_pk, proposer_id, model_name, comm_interface,
                    base_version_key, base_version, base_is_edit, base_digest, new_model, changes, preview, warnings, status,
@@ -64,13 +72,7 @@ public class JdbcModelProposalPort implements ModelProposalPort {
 
     @Override
     public Optional<UiModel> findCurrentVersion(final String modelName) {
-        return jdbc.queryForList("""
-                SELECT v.model_version_key
-                  FROM public.tc_model m JOIN public.tc_model_version v ON v.model_key = m.model_key
-                 WHERE m.model_name = ?
-                 ORDER BY upper(v.model_version) = 'EDIT' DESC, v.model_version_key DESC
-                 LIMIT 1
-                """, Long.class, modelName).stream().findFirst()
+        return jdbc.queryForList(CURRENT_VERSION_KEY, Long.class, modelName).stream().findFirst()
                 .flatMap(models::findByModelVersionKey).map(UiModelDbMapper::toDomain);
     }
 

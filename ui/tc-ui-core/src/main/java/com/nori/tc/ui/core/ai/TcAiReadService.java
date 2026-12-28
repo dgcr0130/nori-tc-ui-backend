@@ -250,8 +250,9 @@ public class TcAiReadService {
         return snapshot(facts.get());
     }
 
-    public List<ModelFacts> readModels(final String eqpId) {
-        return readPort.readModels(eqpId);
+    /** @param resource 설비 ID 또는 모델 이름 */
+    public List<ModelFacts> readModels(final String resource) {
+        return readPort.readModels(resource);
     }
 
     public ConnectionResult readConnectionState(final String eqpId) {

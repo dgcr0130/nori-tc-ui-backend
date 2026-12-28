@@ -11,6 +11,7 @@ import com.nori.tc.ui.core.model.UiPageRequest;
 import com.nori.tc.ui.core.port.db.EqpQueryPort;
 import com.nori.tc.ui.core.port.db.ModelCrudPort;
 import com.nori.tc.ui.core.port.db.ModelDetailQueryPort;
+import com.nori.tc.ui.core.port.db.ModelProposalPort;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -34,16 +35,18 @@ public class TcAiDbReadAdapter implements TcAiReadPort {
     private final ModelCrudPort models;
     private final ModelDetailQueryPort details;
     private final TcLineStore lines;
+    private final ModelProposalPort proposals;
 
     public TcAiDbReadAdapter(final EqpQueryPort equipment, final TcWorkStore works, final TcWorkLotStore lots,
                              final ModelCrudPort models, final ModelDetailQueryPort details,
-                             final TcLineStore lines) {
+                             final TcLineStore lines, final ModelProposalPort proposals) {
         this.equipment = equipment;
         this.works = works;
         this.lots = lots;
         this.models = models;
         this.details = details;
         this.lines = lines;
+        this.proposals = proposals;
     }
 
     @Override
@@ -68,10 +71,10 @@ public class TcAiDbReadAdapter implements TcAiReadPort {
     }
 
     @Override
-    public List<ModelFacts> readModels(final String eqpId) {
-        if (eqpId != null) {
-            return equipment.findByEqpId(eqpId)
-                    .flatMap(eqp -> models.findByModelVersionKey(eqp.modelVersionKey()))
+    public List<ModelFacts> readModels(final String resource) {
+        if (resource != null) {
+            var eqp = equipment.findByEqpId(resource);
+            return (eqp.isPresent() ? models.findByModelVersionKey(eqp.get().modelVersionKey()) : proposals.findCurrentVersion(resource))
                     .map(model -> List.of(new ModelFacts(model,
                             details.findParamsByModelVersionKey(model.modelVersionKey()),
                             details.findSecsMessagesByModelVersionKey(model.modelVersionKey()),

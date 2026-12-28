@@ -51,7 +51,8 @@ public interface TcAiApprovalPort {
     Decision checkCurrent(Boundary boundary);
     boolean consumeQuery(QueryUse use);
 
-    <T> T readFlows(String subject, Set<String> ceiling, String eqpId, Instant expiresAt,
+    /** @param resource 설비 ID이며, 그 이름의 설비가 없으면 모델 이름 */
+    <T> T readFlows(String subject, Set<String> ceiling, String resource, Instant expiresAt,
                     Function<FlowAccess, T> read, T denied);
 
     /**
@@ -68,8 +69,8 @@ public interface TcAiApprovalPort {
     <T> T readPublic(String subject, Set<String> ceiling, TcAiPublicTool tool, String resource,
                      Instant expiresAt, Function<PublicAccess, T> read, T denied);
 
-    static String flowRow(String eqpId, long version, long flowId) {
-        return eqpId + ":model:" + version + ":flow:" + flowId;
+    static String flowRow(String resource, long version, long flowId) {
+        return resource + ":model:" + version + ":flow:" + flowId;
     }
 
     /** MODEL 도구 항목 참조가 주어진 모델 버전의 행인지 판단합니다. */

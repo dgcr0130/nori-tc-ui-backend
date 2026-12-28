@@ -45,7 +45,11 @@ public interface TcAiReadPort {
 
     record LineFacts(String lineCode, String lineName, boolean active) {}
 
-    List<ModelFacts> readModels(String eqpId);
+    /**
+     * 설비 ID이면 그 설비에 연결된 모델을, 그 이름의 설비가 없으면 이름이 같은 모델의 편집본(없으면 최신 버전)을 상세까지 읽습니다.
+     * null이면 모든 모델을 상세 없이 읽습니다.
+     */
+    List<ModelFacts> readModels(String resource);
 
     record EquipmentFacts(UiEqp eqp, EqpRuntimeStateView runtimeState, List<Work> works) {
         public EquipmentFacts { works = List.copyOf(works); }

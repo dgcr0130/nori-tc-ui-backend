@@ -151,6 +151,7 @@ public enum TcAiPublicTool {
     /**
      * 첫 입력 인자가 가리키는 권한 판정 자원의 종류입니다.
      * 형식과 허용 목록은 여기서만 정하고, 저장소에 있는 값인지는 판정 저장소가 확인합니다.
+     * MODEL_BOUND는 설비 ID이거나, 그 이름의 설비가 없으면 모델 이름입니다.
      */
     public enum ResourceKind {
         ACTOR, EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE, SERVICE, TRACE, SYMBOL, FILE, MODEL_NAME, NEW_MODEL_NAME;
@@ -171,7 +172,8 @@ public enum TcAiPublicTool {
                         && resource.codePointCount(0, resource.length()) <= MAX_MODEL_NAME_LENGTH
                         && resource.codePoints().noneMatch(Character::isISOControl);
                 case ACTOR -> !resource.isBlank();
-                case EQUIPMENT, MODEL_BOUND, LINE_SCOPE, EQUIPMENT_SCOPE -> !resource.isBlank()
+                case MODEL_BOUND -> !resource.isBlank() && resource.codePointCount(0, resource.length()) <= MAX_MODEL_NAME_LENGTH;
+                case EQUIPMENT, LINE_SCOPE, EQUIPMENT_SCOPE -> !resource.isBlank()
                         && resource.codePointCount(0, resource.length()) <= MAX_NAME_LENGTH;
             };
         }
